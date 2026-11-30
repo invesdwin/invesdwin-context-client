@@ -18,7 +18,9 @@ import de.invesdwin.context.client.swing.jfreechart.panel.InteractiveChartPanel;
 import de.invesdwin.context.client.swing.jfreechart.panel.helper.PlotZoomHelper;
 import de.invesdwin.context.client.swing.jfreechart.panel.helper.listener.IRangeListener;
 import de.invesdwin.context.client.swing.jfreechart.plot.dataset.list.item.MasterOHLCDataItem;
+import de.invesdwin.context.integration.retry.Retries;
 import de.invesdwin.context.jfreechart.dataset.TimeRangedOHLCDataItem;
+import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.Collections;
 import de.invesdwin.util.collections.iterable.ICloseableIterable;
@@ -32,6 +34,8 @@ import de.invesdwin.util.time.date.FDate;
 
 @ThreadSafe
 public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> implements IChartPanelAwareDatasetList {
+
+    private static final Log LOG = new Log(MasterLazyDatasetList.class);
 
     private static final int RELOAD_TRAILING_ITEM_COUNT = 100;
     private static final int STEP_ITEM_COUNT_MULTIPLIER = 10;
@@ -109,7 +113,10 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
     @Override
     public synchronized void resetRange(final int visiableItemCount) {
         if (getData().isEmpty() || getLastLoadedItem().getEndTime().isBefore(getResetReferenceTime())) {
-            newData();
+            //the emptying happens in loadInitialDataMaster, once the provider has actually answered: the provider can
+            //refuse with a supply wait, and emptying first would leave a perfectly good chart blank until the next
+            //range change (measured 2026-11-30 in a demo run: a FastRetryLaterPendingRuntimeException from
+            //LiveCalculatedTickCache.lockForUpdate reached the catch below and the chart went empty)
             final InteractiveChartPanel chartPanelCopy = chartPanel;
             final Runnable task = newSyncTask(new Runnable() {
                 @Override
@@ -130,7 +137,13 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                             chartPanelCopy.decrementUpdatingCount();
                         }
                     } catch (final Throwable t) {
-                        Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                        if (Retries.shouldRetry(t)) {
+                            //a busy supply is not a closed chart: the previous data is still in place, so the next
+                            //reload refills it, and blaming the chart sends the reader to the wrong component
+                            LOG.warn("Deferring chart data reload, the supply refused: %s", t.getMessage());
+                        } else {
+                            Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                        }
                     }
                 }
             });
@@ -294,7 +307,8 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
         }
         final ICloseableIterable<? extends TimeRangedOHLCDataItem> initialValues = provider
                 .getPreviousValues(lastAvailableKeyTo, initialVisibleItemCount);
-        final List<MasterOHLCDataItem> data = getData();
+        //first point where a refusal can no longer leave the chart half-built
+        final List<MasterOHLCDataItem> data = newData();
         try (ICloseableIterator<? extends TimeRangedOHLCDataItem> it = initialValues.iterator()) {
             while (true) {
                 final TimeRangedOHLCDataItem next = it.next();
