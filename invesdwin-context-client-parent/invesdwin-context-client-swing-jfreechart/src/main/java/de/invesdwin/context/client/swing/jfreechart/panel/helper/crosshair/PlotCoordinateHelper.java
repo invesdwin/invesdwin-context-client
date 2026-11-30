@@ -9,6 +9,7 @@ import java.awt.geom.Point2D;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 import javax.annotation.concurrent.NotThreadSafe;
@@ -37,6 +38,9 @@ public class PlotCoordinateHelper {
     private static final Stroke PIN_STROKE = new BasicStroke(2.0f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_BEVEL, 0f);
 
     private final InteractiveChartPanel chartPanel;
+    //the last (previousBarEndTime, currentBarEndTime) pair handed to the listener - see fireCoordinatesChanged
+    private FDate lastFiredPreviousBarEndTime;
+    private FDate lastFiredCurrentBarEndTime;
     private final List<ValueMarker> pinMarkers = new ArrayList<>();
     private final ValueMarker pinMarkerTopAndBottomTriangle = new TriangleLineValueMarker(-1D, PIN_LINE_COLOR,
             PIN_STROKE, 15D, 15D, PIN_TRIANGLE_COLOR, true, true);
@@ -55,6 +59,27 @@ public class PlotCoordinateHelper {
         this.chartPanel = chartPanel;
     }
 
+    /**
+     * Hand a coordinate change to the listener unless it carries the same pair of bar end times as the previous one.
+     * <p>
+     * The listener's inputs ARE these two timestamps, so a repeat cannot change what it shows - yet each repeat costs a
+     * full points-of-interest rebuild, which reads the live store on the Swing event thread. Measured 2026-11-30 from a
+     * running session: three thread dumps 7 s apart all caught AWT-EventQueue-0 inside
+     * TimeSeriesLookupStorageCache.readRangeValues waiting for the live segment's read lock while the pointer moved.
+     * <p>
+     * Suppressing a duplicate does not hide data: a change in what a bar CONTAINS arrives either as different
+     * timestamps (which fires) or as a dataset change, and datasetChanged() clears this memo so the next move fires.
+     */
+    private void fireCoordinatesChanged(final FDate previousBarEndTime, final FDate currentBarEndTime) {
+        if (previousBarEndTime != null && previousBarEndTime.equalsNotNullSafe(lastFiredPreviousBarEndTime)
+                && Objects.equals(currentBarEndTime, lastFiredCurrentBarEndTime)) {
+            return;
+        }
+        lastFiredPreviousBarEndTime = previousBarEndTime;
+        lastFiredCurrentBarEndTime = currentBarEndTime;
+        coordinateListener.coordinatesChanged(previousBarEndTime, currentBarEndTime);
+    }
+
     public void coordinatesChanged(final int domainCrosshairMarkerValue) {
         if (coordinateListener == null) {
             return;
@@ -65,7 +90,7 @@ public class PlotCoordinateHelper {
         final boolean isCurrentBar = xCoordinate == (masterDataset.getData().size() - 1);
         final FDate currentBarEndTime = isCurrentBar ? FDates.MAX_DATE
                 : masterDataset.getData().get(xCoordinate).getEndTime();
-        coordinateListener.coordinatesChanged(previousBarEndTime, currentBarEndTime);
+        fireCoordinatesChanged(previousBarEndTime, currentBarEndTime);
     }
 
     public void mouseWheelMoved(final MouseWheelEvent e) {
@@ -224,10 +249,13 @@ public class PlotCoordinateHelper {
         final boolean isCurrentBar = xCoordinate == (masterDataset.getData().size() - 1);
         final FDate currentBarEndTime = isCurrentBar ? FDates.MAX_DATE
                 : masterDataset.getData().get(xCoordinate).getEndTime();
-        coordinateListener.coordinatesChanged(previousBarEndTime, currentBarEndTime);
+        fireCoordinatesChanged(previousBarEndTime, currentBarEndTime);
     }
 
     public void datasetChanged() {
+        //the memo only speaks for the dataset it was taken from: what one bar end time maps to can change under it
+        lastFiredPreviousBarEndTime = null;
+        lastFiredCurrentBarEndTime = null;
         if (coordinateListener != null) {
             coordinateListener.maybeUpdateIncompleteBar();
         }
