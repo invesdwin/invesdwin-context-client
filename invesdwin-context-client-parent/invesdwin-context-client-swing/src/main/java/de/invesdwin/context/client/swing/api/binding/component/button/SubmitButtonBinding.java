@@ -23,7 +23,10 @@ import de.invesdwin.norva.beanpath.spi.element.AActionBeanPathElement;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.lang.Objects;
 import de.invesdwin.util.lang.string.Strings;
+import java.util.concurrent.atomic.AtomicLong;
+
 import de.invesdwin.util.swing.Components;
+import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import de.invesdwin.util.swing.MouseEnteredListener;
 
 @NotThreadSafe
@@ -35,6 +38,7 @@ public class SubmitButtonBinding implements IComponentBinding {
     private final Runnable submitRunnable;
     private final Border originalBorder;
     private String showingInvalidMessage;
+    private final AtomicLong updateSequence = new AtomicLong();
     private final MouseEnteredListener mouseEnteredListener;
 
     public SubmitButtonBinding(final AbstractButton component, final AActionBeanPathElement element,
@@ -212,6 +216,35 @@ public class SubmitButtonBinding implements IComponentBinding {
     @Override
     public void rollback() {
         //noop
+    }
+
+    @Override
+    public void updateFetchingOffEventThread() {
+        final Object root = getRoot();
+        final Object target = getTarget();
+        final String title = bindingGroup.getTitleFromTarget(element, target);
+        final boolean enabled = element.isEnabledFromTarget(root, target);
+        final boolean visible = element.isVisibleFromTarget(root, target);
+        final String tooltip = bindingGroup.i18n(element.getTooltipFromTarget(root, target));
+        final String invalid = showingInvalidMessage;
+        final long seq = updateSequence.incrementAndGet();
+        EventDispatchThreadUtil.invokeLater(() -> {
+            if (seq != updateSequence.get()) {
+                //a newer read already happened; applying this one would move the button back to a stale state
+                return;
+            }
+            Components.setText(component, title);
+            Components.setEnabled(component, enabled);
+            Components.setVisible(component, visible);
+            if (invalid != null) {
+                Components.setBorder(component, AComponentBinding.INVALID_MESSAGE_BORDER);
+                final String combinedTooltip = Strings.isNotBlank(tooltip) ? tooltip + "\n\n" + invalid : invalid;
+                Components.setToolTipText(component, combinedTooltip, mouseEnteredListener.isMouseEntered());
+            } else {
+                Components.setBorder(component, originalBorder);
+                Components.setToolTipText(component, tooltip, mouseEnteredListener.isMouseEntered());
+            }
+        });
     }
 
     @Override
