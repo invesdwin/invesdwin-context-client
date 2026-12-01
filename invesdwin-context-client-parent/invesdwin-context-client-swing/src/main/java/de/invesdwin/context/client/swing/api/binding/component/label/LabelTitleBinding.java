@@ -46,7 +46,7 @@ public class LabelTitleBinding extends LabelBinding {
     }
 
     @Override
-    protected void updateValidation(final Object target) {
+    protected void updateValidation(final UpdateSnapshot<?> snapshot) {
         //noop, the actual component has the tooltip and border
     }
 
