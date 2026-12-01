@@ -10,10 +10,15 @@ import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
 
 import de.invesdwin.context.client.swing.jfreechart.plot.dataset.IDrawIncompleteBar;
+import de.invesdwin.context.integration.retry.Retries;
+import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.lang.string.Strings;
+import de.invesdwin.context.log.Log;
 
 @ThreadSafe
 public abstract class ALazyDatasetList<E> implements List<E>, IDrawIncompleteBar {
+
+    private static final Log LOG = new Log(ALazyDatasetList.class);
 
     @GuardedBy("no synchronization for performance reasons, get handles exceptions")
     private List<E> data;
@@ -213,4 +218,15 @@ public abstract class ALazyDatasetList<E> implements List<E>, IDrawIncompleteBar
         return Strings.asString(data);
     }
 
+    /**
+     * A load that the supply refused is a wait, not a closed chart: the values already in the list stay visible and
+     * the next reload refills them. Only an unmarked failure may be blamed on the chart having been closed.
+     */
+    protected static void handleLoadFailure(final Throwable t, final String what) {
+        if (Retries.shouldRetry(t)) {
+            LOG.warn("Deferring %s, the supply refused: %s", what, t.getMessage());
+        } else {
+            Err.process(new RuntimeException("Ignoring, " + what + " might have been closed", t));
+        }
+    }
 }

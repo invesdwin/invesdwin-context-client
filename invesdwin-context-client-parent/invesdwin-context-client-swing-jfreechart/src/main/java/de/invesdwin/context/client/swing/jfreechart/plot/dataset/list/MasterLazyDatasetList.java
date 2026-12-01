@@ -18,10 +18,7 @@ import de.invesdwin.context.client.swing.jfreechart.panel.InteractiveChartPanel;
 import de.invesdwin.context.client.swing.jfreechart.panel.helper.PlotZoomHelper;
 import de.invesdwin.context.client.swing.jfreechart.panel.helper.listener.IRangeListener;
 import de.invesdwin.context.client.swing.jfreechart.plot.dataset.list.item.MasterOHLCDataItem;
-import de.invesdwin.context.integration.retry.Retries;
 import de.invesdwin.context.jfreechart.dataset.TimeRangedOHLCDataItem;
-import de.invesdwin.context.log.Log;
-import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.Collections;
 import de.invesdwin.util.collections.iterable.ICloseableIterable;
 import de.invesdwin.util.collections.iterable.ICloseableIterator;
@@ -34,8 +31,6 @@ import de.invesdwin.util.time.date.FDate;
 
 @ThreadSafe
 public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> implements IChartPanelAwareDatasetList {
-
-    private static final Log LOG = new Log(MasterLazyDatasetList.class);
 
     private static final int RELOAD_TRAILING_ITEM_COUNT = 100;
     private static final int STEP_ITEM_COUNT_MULTIPLIER = 10;
@@ -137,13 +132,7 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                             chartPanelCopy.decrementUpdatingCount();
                         }
                     } catch (final Throwable t) {
-                        if (Retries.shouldRetry(t)) {
-                            //a busy supply is not a closed chart: the previous data is still in place, so the next
-                            //reload refills it, and blaming the chart sends the reader to the wrong component
-                            LOG.warn("Deferring chart data reload, the supply refused: %s", t.getMessage());
-                        } else {
-                            Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
-                        }
+                        handleLoadFailure(t, "chart data reload");
                     }
                 }
             });
@@ -162,7 +151,7 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                                 slave.afterLoadItems(true);
                             }
                         } catch (final Throwable t) {
-                            Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                            handleLoadFailure(t, "slave items for the reloaded chart");
                         }
                     }
 
@@ -217,7 +206,7 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                         chartPanel.decrementUpdatingCount();
                     }
                 } catch (final Throwable t) {
-                    Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                    handleLoadFailure(t, "chart data reload");
                 }
                 if (!slaveDatasetListeners.isEmpty()) {
                     executor.execute(new IPriorityRunnable() {
@@ -233,7 +222,7 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                                     slave.afterLoadItems(true);
                                 }
                             } catch (final Throwable t) {
-                                Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                                handleLoadFailure(t, "slave items for the reloaded chart");
                             }
                         }
 
@@ -541,7 +530,7 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                     }
                     maybeLoadSlaveItems(priority, loadedItems);
                 } catch (final Throwable t) {
-                    Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                    handleLoadFailure(t, "chart data update");
                 }
             }
 
@@ -701,7 +690,7 @@ public class MasterLazyDatasetList extends ALazyDatasetList<MasterOHLCDataItem> 
                     //sync slave data with master
                     slaveDatasetListener.loadIinitialItems(true);
                 } catch (final Throwable t) {
-                    Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                    handleLoadFailure(t, "initial slave items");
                 }
             }
         });

@@ -71,7 +71,10 @@ public class PlotCoordinateHelper {
      * timestamps (which fires) or as a dataset change, and datasetChanged() clears this memo so the next move fires.
      */
     private void fireCoordinatesChanged(final FDate previousBarEndTime, final FDate currentBarEndTime) {
-        if (previousBarEndTime != null && previousBarEndTime.equalsNotNullSafe(lastFiredPreviousBarEndTime)
+        //Objects.equals, not FDate.equalsNotNullSafe: the memo fields are null until the first fire, and
+        //datasetChanged() resets them - equalsNotNullSafe dereferences its argument, so the first hover after a
+        //reload threw an NPE that the crosshair path swallowed (caught 2026-12-01 by the dedupe cell)
+        if (previousBarEndTime != null && Objects.equals(previousBarEndTime, lastFiredPreviousBarEndTime)
                 && Objects.equals(currentBarEndTime, lastFiredCurrentBarEndTime)) {
             return;
         }

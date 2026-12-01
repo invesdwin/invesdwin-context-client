@@ -125,7 +125,7 @@ public class SlaveLazyDatasetList extends ALazyDatasetList<SlaveXYDataItemOHLC> 
                             slaveItem.loadValue(key);
                         }
                     } catch (final Throwable t) {
-                        Err.process(new RuntimeException("Ignoring, chart might have been closed", t));
+                        handleLoadFailure(t, "slave item values");
                     }
                 }
 
