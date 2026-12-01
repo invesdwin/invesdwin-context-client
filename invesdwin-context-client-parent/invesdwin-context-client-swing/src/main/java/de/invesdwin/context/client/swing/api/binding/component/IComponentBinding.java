@@ -42,4 +42,12 @@ public interface IComponentBinding {
      */
     void update();
 
+    /**
+     * The same update, but the bean-path read happens on the calling thread and only the component mutation is
+     * posted to the event thread. Call it from a model/worker thread: a read can reach the live store, and while it
+     * runs on the event thread the whole UI is parked (measured 2026-12-01: 224 of 336 samples with
+     * AWT-EventQueue-0 inside a store read during a points-of-interest refresh, longest stretch 110 s).
+     */
+    void updateFetchingOffEventThread();
+
 }

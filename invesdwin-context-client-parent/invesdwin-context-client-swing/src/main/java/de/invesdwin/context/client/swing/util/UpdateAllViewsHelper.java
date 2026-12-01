@@ -30,6 +30,12 @@ public class UpdateAllViewsHelper {
         }
     }
 
+    protected void updateFetchingOffEventThread(final List<AView<?, ?>> views) {
+        for (int i = 0; i < views.size(); i++) {
+            views.get(i).getBindingGroup().updateFetchingOffEventThread();
+        }
+    }
+
     protected void getViews(final AView<?, ?> view, final Component component, final List<AView<?, ?>> result) {
         try (ICloseableSet<AView<?, ?>> duplicateViewsFilter = PooledIdentitySet.getInstance()) {
             final Component rootComponent;
@@ -74,6 +80,25 @@ public class UpdateAllViewsHelper {
 
     public static void updateAllViews(final Component component) {
         DEFAULT_INSTANCE.process(null, component);
+    }
+
+    /**
+     * Reads every view's model on the calling thread and posts only the component mutations to the event thread.
+     * The view discovery is a Swing-tree walk that reads no component state, so it stays on the caller.
+     */
+    public static void updateAllViewsFetchingOffEventThread(final Component component) {
+        DEFAULT_INSTANCE.processFetchingOffEventThread(null, component);
+    }
+
+    public static void updateAllViewsFetchingOffEventThread(final AView<?, ?> view, final Component component) {
+        DEFAULT_INSTANCE.processFetchingOffEventThread(view, component);
+    }
+
+    public void processFetchingOffEventThread(final AView<?, ?> view, final Component component) {
+        try (ICloseableList<AView<?, ?>> views = PooledArrayList.getInstance()) {
+            getViews(view, component, views);
+            updateFetchingOffEventThread(views);
+        }
     }
 
 }

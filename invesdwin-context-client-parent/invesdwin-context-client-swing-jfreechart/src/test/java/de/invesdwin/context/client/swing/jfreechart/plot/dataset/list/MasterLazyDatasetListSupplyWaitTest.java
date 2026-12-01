@@ -102,6 +102,46 @@ public class MasterLazyDatasetListSupplyWaitTest {
         return bars;
     }
 
+    /**
+     * A refused load must leave the panel free to paint again: InteractiveChartPanel overrides
+     * isPaintAllowed() as `updatingCount == 0`, so a counter left non-zero by a deferral is exactly "the chart is
+     * blank until I hide and re-show the panel" (Edwin's report, 2026-12-01 - the panel, not the main frame).
+     */
+    private static boolean waitUntilIdle(final InteractiveChartPanel panel) {
+        for (int i = 0; i < 100; i++) {
+            if (!panel.isUpdating()) {
+                return true;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
+    @Test
+    public void aDeferredLoadLeavesThePanelAbleToPaintAgain() {
+        final StubProvider provider = new StubProvider();
+        final MasterLazyDatasetList list = newList(provider);
+        list.resetRange(BAR_COUNT);
+
+        provider.bars = newBars(10);
+        provider.refusing = true;
+        list.resetRange(BAR_COUNT);
+
+        final InteractiveChartPanel panel = list.getChartPanel();
+        //the panel queues its own initial load (InteractiveChartPanel:193), so first establish that the gate opens
+        //at all - without this the assertion below cannot tell a stuck counter from a task that simply has not run
+        Assertions.assertThat(waitUntilIdle(panel)).isTrue();
+        provider.refusing = true;
+        provider.bars = newBars(20);
+        list.resetRange(BAR_COUNT);
+        Assertions.assertThat(waitUntilIdle(panel)).isTrue();
+    }
+
     private MasterLazyDatasetList newList(final StubProvider provider) {
         final List<MasterOHLCDataItem> bars = provider.bars;
         final IndexedDateTimeOHLCDataset dataset = new IndexedDateTimeOHLCDataset("WITNESS", bars);

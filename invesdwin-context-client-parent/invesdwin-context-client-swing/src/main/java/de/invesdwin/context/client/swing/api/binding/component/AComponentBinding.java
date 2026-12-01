@@ -1,6 +1,7 @@
 package de.invesdwin.context.client.swing.api.binding.component;
 
 import java.awt.Color;
+import java.util.concurrent.atomic.AtomicLong;
 import java.awt.Component;
 import java.util.List;
 import java.util.Optional;
@@ -23,6 +24,7 @@ import de.invesdwin.norva.beanpath.spi.element.utility.ValidateBeanPathElement;
 import de.invesdwin.util.lang.Objects;
 import de.invesdwin.util.lang.string.Strings;
 import de.invesdwin.util.swing.Components;
+import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import de.invesdwin.util.swing.MouseEnteredListener;
 
 @NotThreadSafe
@@ -47,6 +49,9 @@ public abstract class AComponentBinding<C extends JComponent, V> implements ICom
     protected String showingInvalidMessage;
     protected boolean updating;
     protected boolean frozen;
+    //the sequence is bumped on the worker thread and read on the event thread, so it needs a happens-before
+    //edge - a plain long let the EDT apply a snapshot that had already been superseded
+    protected final AtomicLong updateSequence = new AtomicLong();
 
     public AComponentBinding(final C component, final APropertyBeanPathElement element,
             final BindingGroup bindingGroup) {
@@ -319,36 +324,86 @@ public abstract class AComponentBinding<C extends JComponent, V> implements ICom
         }
         updating = true;
         try {
-            final AModel root = getRoot();
-            final V modelValue = getValueFromRoot(root);
-            prevModelValue = fromModelToComponent(modelValue);
-
-            final Object target = getTarget();
-            setEnabled(element.isEnabledFromTarget(root, target));
-            Components.setVisible(component, element.isVisibleFromTarget(root, target));
-            updateValidation(root);
+            applyUpdate(evaluateUpdate());
         } finally {
             updating = false;
         }
     }
 
-    protected void updateValidation(final Object root) {
+    @Override
+    public void updateFetchingOffEventThread() {
+        if (isFrozen()) {
+            return;
+        }
+        final UpdateSnapshot<V> snapshot = evaluateUpdate();
+        EventDispatchThreadUtil.invokeLater(() -> {
+            if (snapshot.sequence != updateSequence.get()) {
+                //a newer read already happened; applying this one would move the component back to a stale value
+                return;
+            }
+            updating = true;
+            try {
+                applyUpdate(snapshot);
+            } finally {
+                updating = false;
+            }
+        });
+    }
+
+    /**
+     * Everything in here reads the model (bean path, and through it the store), so it must stay out of the
+     * event-thread half.
+     */
+    private UpdateSnapshot<V> evaluateUpdate() {
+        final AModel root = getRoot();
+        final Object target = getTarget();
+        final UpdateSnapshot<V> snapshot = new UpdateSnapshot<>();
+        snapshot.sequence = updateSequence.incrementAndGet();
+        snapshot.modelValue = getValueFromRoot(root);
+        snapshot.enabled = element.isEnabledFromTarget(root, target);
+        snapshot.visible = element.isVisibleFromTarget(root, target);
+        snapshot.tooltip = bindingGroup.i18n(element.getTooltipFromRoot(root));
+        return snapshot;
+    }
+
+    /**
+     * Everything in here touches the component, so it belongs on the event thread.
+     */
+    private void applyUpdate(final UpdateSnapshot<V> snapshot) {
+        //fromModelToComponent is not a conversion: it writes the value into the component (Components.setText and
+        //co.) and remembers the previous one, so it belongs on the event-thread half
+        prevModelValue = fromModelToComponent(snapshot.modelValue);
+        setEnabled(snapshot.enabled);
+        Components.setVisible(component, snapshot.visible);
+        updateValidation(snapshot);
+    }
+
+    @NotThreadSafe
+    protected static final class UpdateSnapshot<V> {
+        private long sequence;
+        private V modelValue;
+        private boolean enabled;
+        private boolean visible;
+        private String tooltip;
+    }
+
+    protected void updateValidation(final UpdateSnapshot<?> snapshot) {
         if (invalidMessage != null) {
             showingInvalidMessage = invalidMessage;
             invalidMessage = null;
         }
         if (showingInvalidMessage != null) {
-            setBorder(INVALID_MESSAGE_BORDER);
-            String combinedToolTip = bindingGroup.i18n(element.getTooltipFromRoot(root));
+            String combinedToolTip = snapshot.tooltip;
             if (Strings.isNotBlank(combinedToolTip)) {
                 combinedToolTip += "\n\n" + showingInvalidMessage;
             } else {
                 combinedToolTip = showingInvalidMessage;
             }
+            setBorder(INVALID_MESSAGE_BORDER);
             setToolTipText(combinedToolTip);
         } else {
             setBorder(originalBorder);
-            setToolTipText(bindingGroup.i18n(element.getTooltipFromRoot(root)));
+            setToolTipText(snapshot.tooltip);
         }
     }
 
