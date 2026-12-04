@@ -194,6 +194,14 @@ public class BindingGroup implements IComponentBinding {
     }
 
     @Override
+    public void updateFetchingOffEventThread() {
+        final IComponentBinding[] array = bindings.asArray(IComponentBinding.EMPTY_ARRAY);
+        for (int i = 0; i < array.length; i++) {
+            array[i].updateFetchingOffEventThread();
+        }
+    }
+
+    @Override
     public void reset() {
         final IComponentBinding[] array = bindings.asArray(IComponentBinding.EMPTY_ARRAY);
         for (int i = 0; i < array.length; i++) {

@@ -45,6 +45,13 @@ public class RootTitleBinding implements IComponentBinding {
     public void rollback() {}
 
     @Override
+    public void updateFetchingOffEventThread() {
+        //update() already has the split shape: getTitle() is read on the calling thread and only setTitle is
+        //posted to the event thread
+        update();
+    }
+
+    @Override
     public void update() {
         final IDockable dockable = bindingGroup.getView().getDockable();
         if (dockable != null) {

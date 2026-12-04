@@ -10,10 +10,12 @@ import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
 
 import de.invesdwin.context.client.swing.jfreechart.plot.dataset.IDrawIncompleteBar;
+import de.invesdwin.context.client.swing.jfreechart.util.LoadFailures;
 import de.invesdwin.util.lang.string.Strings;
 
 @ThreadSafe
 public abstract class ALazyDatasetList<E> implements List<E>, IDrawIncompleteBar {
+
 
     @GuardedBy("no synchronization for performance reasons, get handles exceptions")
     private List<E> data;
@@ -213,4 +215,10 @@ public abstract class ALazyDatasetList<E> implements List<E>, IDrawIncompleteBar
         return Strings.asString(data);
     }
 
+    /**
+     * One law, kept in LoadFailures so the consumers in the trading charts can classify the same way.
+     */
+    protected static void handleLoadFailure(final Throwable t, final String what) {
+        LoadFailures.handle(t, what);
+    }
 }

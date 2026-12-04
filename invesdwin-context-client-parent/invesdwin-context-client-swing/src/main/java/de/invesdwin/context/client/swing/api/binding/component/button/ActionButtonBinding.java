@@ -64,6 +64,11 @@ public class ActionButtonBinding implements IComponentBinding {
     }
 
     @Override
+    public void updateFetchingOffEventThread() {
+        //noop, like update(): this binding reads no model
+    }
+
+    @Override
     public String toString() {
         return Objects.toStringHelper(this).addValue(component.getName()).toString();
     }
