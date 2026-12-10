@@ -12,6 +12,7 @@ import javax.swing.JTextField;
 
 import org.junit.jupiter.api.Test;
 
+import de.invesdwin.context.log.Log;
 import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
@@ -24,6 +25,8 @@ import de.invesdwin.util.swing.EventDispatchThreadUtil;
  */
 @NotThreadSafe
 public class BindingThreadAffinityTest extends ATest {
+
+    private static final Log LOG = new Log(BindingThreadAffinityTest.class);
 
     @NotThreadSafe
     private static final class RecordingModel extends TestModel {
@@ -162,7 +165,7 @@ public class BindingThreadAffinityTest extends ATest {
         EventDispatchThreadUtil.invokeAndWait(() -> {
             //flush the event thread: the fresh apply must land before the stale one is even posted
         });
-        System.out.println("DIAG afterFast fields=" + describe(fields) + " getterThreads=" + model.getterThreadNames);
+        LOG.info("DIAG afterFast fields=%s getterThreads=%s", describe(fields), model.getterThreadNames);
         Assertions.assertThat(nameField.getText()).isEqualTo("fresh");
 
         release.countDown();
@@ -170,7 +173,7 @@ public class BindingThreadAffinityTest extends ATest {
         EventDispatchThreadUtil.invokeAndWait(() -> {
             //flush again: the superseded apply must not move the component back
         });
-        System.out.println("DIAG afterSlow fields=" + describe(fields) + " getterThreads=" + model.getterThreadNames);
+        LOG.info("DIAG afterSlow fields=%s getterThreads=%s", describe(fields), model.getterThreadNames);
         Assertions.assertThat(nameField.getText()).isEqualTo("fresh");
     }
 

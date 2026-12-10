@@ -20,6 +20,7 @@ import de.invesdwin.util.collections.iterable.ICloseableIterable;
 import de.invesdwin.util.collections.iterable.WrapperCloseableIterable;
 import de.invesdwin.util.concurrent.Executors;
 import de.invesdwin.util.concurrent.WrappedExecutorService;
+import de.invesdwin.util.math.Integers;
 import de.invesdwin.util.time.date.FDate;
 
 /**
@@ -64,7 +65,7 @@ public class MasterLazyDatasetListSupplyWaitTest {
                     visible.add(bar);
                 }
             }
-            final int from = Math.max(0, visible.size() - count);
+            final int from = Integers.max(0, visible.size() - count);
             return WrapperCloseableIterable.maybeWrap(visible.subList(from, visible.size()));
         }
 
