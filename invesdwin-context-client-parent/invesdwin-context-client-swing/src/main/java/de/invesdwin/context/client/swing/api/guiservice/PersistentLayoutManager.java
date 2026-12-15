@@ -7,23 +7,59 @@ import java.util.Set;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.TransformerFactory;
+import javax.xml.transform.dom.DOMSource;
+import javax.xml.transform.stream.StreamResult;
 
 import org.w3c.dom.Document;
+import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
 
+import bibliothek.gui.dock.common.MissingCDockableStrategy;
 import bibliothek.util.Path;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
+import de.invesdwin.context.log.Log;
+import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
+import de.invesdwin.util.lang.Files;
 import de.invesdwin.util.lang.string.Strings;
 import jakarta.inject.Inject;
 
+/**
+ * Saving and restoring the docking arrangement. The framework writes the whole station tree - split nodes with their
+ * ids and dividers, which leaf belongs to which node, the tab order and selection inside a leaf, and the maximized flag
+ * - plus one {@code <placeholder>} element per dockable naming it by its dockable id. Restoring reads that tree back.
+ * <p>
+ * The placeholder pass exists because of when a layout is restored: at startup the real views are not registered yet
+ * (strategy initialisation is non-blocking, so views arrive over the following minutes), and a written layout that
+ * names an unknown dockable would otherwise be dropped. {@link MissingCDockableStrategy#STORE} keeps the slot open and
+ * the {@link PlaceholderView} gives the id something to bind to; when the real view arrives,
+ * {@code ContentPane.showView} finds it by id and {@code AView.replaceView} adopts the placeholder's dockable, so the
+ * view lands in the region the file recorded rather than where it was asked.
+ * <p>
+ * A layout file belongs to the region model that wrote it: {@link #LAYOUT_VERSION} says which, and a file stamped with
+ * another version is not applied - the framework tears the live layout down BEFORE applying a restored one
+ * ({@code DefaultLayoutChangeStrategy.updateLayout} calls {@code frontend.clean()} first), so a half-applied
+ * incompatible tree would leave the user with no layout at all instead of the working one.
+ */
 @ThreadSafe
 public class PersistentLayoutManager {
 
     public static final String LAYOUT_FILE_NAME = "layout.xml";
+
+    /**
+     * Bump whenever the region model changes (ids, ratios, which regions exist): it is what makes an old file refuse to
+     * apply to a new tree.
+     */
+    public static final int LAYOUT_VERSION = 2;
+
+    private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
+    private static final String VERSION_ATTRIBUTE_NAME = "version";
+
+    private static final Log LOG = new Log(PersistentLayoutManager.class);
 
     @Inject
     private ContentPane contentPane;
@@ -31,21 +67,108 @@ public class PersistentLayoutManager {
     private ContentPaneView contentPaneView;
 
     public void saveLayout(final File layoutFile) {
-        //not yet
+        //was "//not yet": the arrangement could only ever be saved by hand with Ctrl+S, which is why restoring it was
+        //the only way the app ever got the layout its users wanted
+        try {
+            Files.forceMkdir(layoutFile.getParentFile());
+            contentPaneView.getControl().writeXML(layoutFile);
+            writeVersionStamp(layoutFile);
+            LOG.info("Layout written to [%s], [%s] bytes, version [%s].", layoutFile.getAbsolutePath(),
+                    layoutFile.length(), LAYOUT_VERSION);
+        } catch (final Exception e) {
+            Err.process(e);
+        }
     }
 
     public void restoreLayout(final File layoutFile) {
+        final int stampedVersion = readVersionStamp(layoutFile);
+        if (stampedVersion > 0 && stampedVersion != LAYOUT_VERSION) {
+            LOG.info("Ignoring layout [%s]: it was written by layout version [%s], this build is version [%s] - "
+                    + "placing views in their programmed regions instead.", layoutFile.getAbsolutePath(),
+                    stampedVersion, LAYOUT_VERSION);
+            return;
+        }
         final Set<String> placeholders = extractPlaceholders(layoutFile);
+        if (placeholders.isEmpty()) {
+            //nothing named in the file: applying it would only tear the running layout down
+            LOG.info("Ignoring layout [%s]: it names no dockable to restore.", layoutFile.getAbsolutePath());
+            return;
+        }
 
         for (final String placeholder : placeholders) {
             final PlaceholderView placeholderView = new PlaceholderView(placeholder);
             contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
         }
 
+        //a view that has not arrived yet keeps its slot in the tree instead of having it purged, so the real view can
+        //still take the region the file recorded for it
+        contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
+
         try {
             contentPaneView.getControl().readXML(layoutFile);
-        } catch (final IOException e1) {
-            //TODO: Log only in console or LogViewer ?
+            LOG.info("Layout restored from [%s] for [%s] dockables.", layoutFile.getAbsolutePath(),
+                    placeholders.size());
+        } catch (final IOException e) {
+            //the framework has already torn the running layout down at this point, so silence here means an empty UI
+            //with no hint how it got that way
+            Err.process(e);
+        }
+    }
+
+    /**
+     * Drops the saved arrangement and puts every visible view back into the region it asked for. The saved file is
+     * removed rather than ignored, so the next start does not restore what was just discarded.
+     */
+    public void resetLayout(final File layoutFile) {
+        if (layoutFile.exists() && !layoutFile.delete()) {
+            LOG.info("Could not delete layout [%s] - it will be restored again on the next start.",
+                    layoutFile.getAbsolutePath());
+        }
+        contentPane.reapplyRegions();
+        LOG.info("Layout reset to the programmed regions of this build (version [%s]).", LAYOUT_VERSION);
+    }
+
+    /**
+     * Stamps the file with the layout version this build writes. Static because the manual Ctrl+S path in
+     * {@code ContentPaneView} saves through the same stamp without injecting this manager.
+     */
+    public static void writeVersionStamp(final File layoutFile) {
+        try {
+            final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder builder = factory.newDocumentBuilder();
+            final Document doc = builder.parse(layoutFile);
+            doc.getDocumentElement().normalize();
+            final NodeList existing = doc.getElementsByTagName(VERSION_ELEMENT_NAME);
+            for (int i = existing.getLength() - 1; i >= 0; i--) {
+                existing.item(i).getParentNode().removeChild(existing.item(i));
+            }
+            final Element stamp = doc.createElement(VERSION_ELEMENT_NAME);
+            stamp.setAttribute(VERSION_ATTRIBUTE_NAME, Integer.toString(LAYOUT_VERSION));
+            doc.getDocumentElement().appendChild(stamp);
+            TransformerFactory.newInstance().newTransformer().transform(new DOMSource(doc),
+                    new StreamResult(layoutFile));
+        } catch (final Exception e) {
+            Err.process(e);
+        }
+    }
+
+    /**
+     * @return the stamped version, or 0 when the file carries no stamp (a layout saved by hand predates versioning and
+     *         is still applied) or cannot be read
+     */
+    public static int readVersionStamp(final File layoutFile) {
+        try {
+            final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder builder = factory.newDocumentBuilder();
+            final Document doc = builder.parse(layoutFile);
+            final NodeList nodes = doc.getElementsByTagName(VERSION_ELEMENT_NAME);
+            if (nodes.getLength() == 0) {
+                return 0;
+            }
+            final String value = nodes.item(0).getAttributes().getNamedItem(VERSION_ATTRIBUTE_NAME).getNodeValue();
+            return Integer.parseInt(value.trim());
+        } catch (final Exception e) {
+            return 0;
         }
     }
 
@@ -62,13 +185,17 @@ public class PersistentLayoutManager {
             for (int i = 0; i < nList.getLength(); i++) {
                 final Node item = nList.item(i);
                 final Node firstChild = item.getFirstChild();
+                if (firstChild == null) {
+                    continue;
+                }
                 final String nodeValue = firstChild.getNodeValue();
                 final String encodedViewId = Strings.substringAfterLast(nodeValue, '.');
                 final String viewId = Path.decodeSegment(encodedViewId);
                 result.add(viewId);
             }
         } catch (final Exception e) {
-            //TODO: Log only in console or LogViewer ?
+            //a file we cannot parse is not a layout, and restoring it would tear down the running one
+            Err.process(e);
         }
 
         //We never replace the ContentPaneView

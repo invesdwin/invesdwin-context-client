@@ -89,7 +89,12 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
                 if (e.isControlDown() && e.getKeyCode() == KeyEvent.VK_S) {
                     try {
                         final File storageDirectory = RichApplicationProperties.getStorageDirectory();
-                        control.writeXML(new File(storageDirectory, PersistentLayoutManager.LAYOUT_FILE_NAME));
+                        final File layoutFile = new File(storageDirectory,
+                                PersistentLayoutManager.LAYOUT_FILE_NAME);
+                        control.writeXML(layoutFile);
+                        //the same stamp saveLayout writes, so a hand-saved layout is not mistaken for a stale
+                        //one on the next start
+                        PersistentLayoutManager.writeVersionStamp(layoutFile);
                     } catch (final IOException e1) {
                         //TODO: Log only in console or LogViewer ?
                     }

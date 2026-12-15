@@ -13,6 +13,8 @@ import bibliothek.gui.dock.common.SingleCDockable;
 import bibliothek.gui.dock.common.intern.CDockable;
 import de.invesdwin.aspects.annotation.EventDispatchThread;
 import de.invesdwin.aspects.annotation.EventDispatchThread.InvocationType;
+import de.invesdwin.context.client.swing.frame.content.ContentPaneDockable;
+import de.invesdwin.context.client.swing.frame.content.IReusingWorkingAreaLocation;
 import de.invesdwin.context.client.swing.api.view.AModel;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
@@ -98,6 +100,28 @@ public class ContentPane {
         }
     }
 
+    /**
+     * Puts every visible view back into the region it was asked for, without closing anything. Deterministic order
+     * on purpose: the split tree the framework builds depends on the order the asks arrive in, so a reset that
+     * iterated a hash map could produce a different arrangement each time.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void reapplyRegions() {
+        final List<AView<?, ?>> views = new ArrayList<>(id_visibleView.values());
+        views.sort((a, b) -> a.getDockableUniqueId().compareTo(b.getDockableUniqueId()));
+        for (final AView<?, ?> view : views) {
+            final IDockable dockable = view.getDockable();
+            if (!(dockable instanceof ContentPaneDockable)) {
+                continue;
+            }
+            final ContentPaneDockable contentDockable = (ContentPaneDockable) dockable;
+            final IWorkingAreaLocation location = contentDockable.getLocation();
+            if (location instanceof IReusingWorkingAreaLocation) {
+                ((IReusingWorkingAreaLocation) location).setLocation(contentDockable,
+                        contentPaneView.getWorkingArea());
+            }
+        }
+    }
     public void showMainFrame() {
         final de.invesdwin.context.client.swing.frame.app.DelegateRichApplication application = (de.invesdwin.context.client.swing.frame.app.DelegateRichApplication) Application
                 .getInstance();
