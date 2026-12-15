@@ -19,6 +19,8 @@ import org.w3c.dom.NodeList;
 
 import bibliothek.gui.dock.common.MissingCDockableStrategy;
 import bibliothek.util.Path;
+import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
+import de.invesdwin.context.client.swing.api.hook.RichApplicationHookSupport;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
@@ -73,6 +75,8 @@ public class PersistentLayoutManager {
     @Inject
     private ContentPaneView contentPaneView;
 
+    private boolean autoSaveInstalled;
+
     /**
      * Puts one placeholder into each region whose view has not arrived yet, and keeps those slots alive. This is the
      * first-start case: with no saved layout there is nothing to restore, and an early frame would otherwise be an
@@ -111,6 +115,25 @@ public class PersistentLayoutManager {
         } catch (final Exception e) {
             Err.process(e);
         }
+    }
+
+    /**
+     * Registers the save-on-close hook. Independent of whether a layout file already exists: with the two steps merged
+     * the hook was only installed when a file was found, so the very first session of a new installation never saved
+     * anything, and the feature looked broken until somebody pressed Ctrl+S.
+     */
+    public void installAutoSave(final File layoutFile) {
+        if (autoSaveInstalled) {
+            return;
+        }
+        autoSaveInstalled = true;
+        RichApplicationHookManager.register(new RichApplicationHookSupport() {
+            @Override
+            public void hideMainFrameDone() {
+                saveLayout(layoutFile);
+            }
+        });
+        LOG.info("Layout auto-save installed for [%s].", layoutFile.getAbsolutePath());
     }
 
     public void restoreLayout(final File layoutFile) {

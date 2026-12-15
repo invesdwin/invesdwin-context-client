@@ -12,6 +12,7 @@ import de.invesdwin.context.client.swing.TestModelView;
 import de.invesdwin.context.client.swing.TestRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
+import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.test.FrameFixtureStub;
@@ -95,6 +96,18 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     private PersistentLayoutManager layoutManager() {
         return GuiService.get().getPersistentLayoutManager();
+    }
+
+    /**
+     * Cells that compare geometry start from a known-empty station: the suite runs in one JVM, and a previous cell's
+     * views leave their split nodes in the tree once they are closed - which is the very effect the reset cells pin, so
+     * reading "programmed" geometry off a dirty tree makes an unrelated cell's ordering decide the verdict.
+     */
+    private void startFromAnEmptyStation() throws Exception {
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            contentPane.reset();
+            contentPane.reapplyRegions();
+        });
     }
 
     private TestModelView show(final String id, final WorkingAreaLocation region) {
@@ -182,8 +195,35 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         }
     }
 
+    /**
+     * The first session of an installation has no layout file to restore. The save-on-close hook used to be installed
+     * behind that same check, so a first session never wrote its arrangement at all - the feature looked broken until
+     * somebody pressed Ctrl+S. Pinned end to end: install the hook with no file present, place views, close the frame,
+     * and the file must exist with this build's stamp.
+     */
+    @Test
+    public void aFirstSessionStillSavesItsLayoutWhenTheFrameCloses() throws Exception {
+        startFromAnEmptyStation();
+        final File layoutFile = File.createTempFile("client-swing-first-session", ".xml");
+        Assertions.assertThat(layoutFile.delete()).as("no layout file yet - the first-session case").isTrue();
+        try {
+            show("chart", WorkingAreaLocation.Center);
+            show("orderDetails", WorkingAreaLocation.East);
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().installAutoSave(layoutFile));
+            EventDispatchThreadUtil.invokeAndWait(() -> RichApplicationHookManager.INSTANCE.triggerHideMainFrameDone());
+            Assertions.assertThat(layoutFile.exists())
+                    .as("closing the frame saved the arrangement of a session that started without a file").isTrue();
+            Assertions.assertThat(PersistentLayoutManager.readVersionStamp(layoutFile))
+                    .as("and it is stamped with this build's layout version")
+                    .isEqualTo(PersistentLayoutManager.LAYOUT_VERSION);
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
     @Test
     public void resetPutsEveryViewBackIntoItsProgrammedRegion() throws Exception {
+        startFromAnEmptyStation();
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
         final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
         final TestModelView positionManager = show("positionManager", WorkingAreaLocation.South);

@@ -16,7 +16,6 @@ import de.invesdwin.context.client.swing.api.IRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
-import de.invesdwin.context.client.swing.api.hook.RichApplicationHookSupport;
 import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.StandaloneDockable;
@@ -139,17 +138,12 @@ public class RichApplicationStartupHook implements IStartupHook {
     private void configurePersistentLayout(final DelegateRichApplication application) {
         final File layoutFile = new File(RichApplicationProperties.getStorageDirectory(),
                 PersistentLayoutManager.LAYOUT_FILE_NAME);
-        if (!layoutFile.exists()) {
-            return;
+        //the hook first and unconditionally: a first session has no file to restore, and returning early there used to
+        //skip the hook too, so that session never saved the arrangement its user had just built
+        persistentLayoutManager.installAutoSave(layoutFile);
+        if (layoutFile.exists()) {
+            persistentLayoutManager.restoreLayout(layoutFile);
         }
-        persistentLayoutManager.restoreLayout(layoutFile);
-        RichApplicationHookManager.register(new RichApplicationHookSupport() {
-            @Override
-            public void hideMainFrameDone() {
-                //save layout on close
-                persistentLayoutManager.saveLayout(layoutFile);
-            }
-        });
     }
 
     private void setupFrame(final DelegateRichApplication application) {
