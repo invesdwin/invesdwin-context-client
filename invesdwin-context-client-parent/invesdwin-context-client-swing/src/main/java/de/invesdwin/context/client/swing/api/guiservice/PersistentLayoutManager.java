@@ -88,6 +88,26 @@ public class PersistentLayoutManager {
      * the real view arrives {@code ContentPane.showView} finds it by id and {@code AView.replaceView} adopts the
      * placeholder's spot in the tree.
      */
+    /**
+     * Prepares the preliminary skeleton, but only when the content area is genuinely free: a session that restored a
+     * layout already has its placeholders, and a session whose views already opened needs neither. Without that guard
+     * the two sources of stand-ins (a saved layout's ids and the application's static regions) would fight over the
+     * same regions.
+     */
+    public void prepareSkeletonIfAreaIsFree(final Map<String, IWorkingAreaLocation> preliminaryRegions) {
+        if (preliminaryRegions.isEmpty()) {
+            return;
+        }
+        if (contentPane.hasOpenViews()) {
+            LOG.info("Not preparing the preliminary skeleton: the content area already has views open (placeholders:"
+                    + " [%s]).", contentPane.getOpenPlaceholderIds());
+            return;
+        }
+        LOG.info("Preparing the preliminary skeleton for [%s] regions: [%s].",
+                Integer.valueOf(preliminaryRegions.size()), preliminaryRegions.keySet());
+        preparePlaceholders(preliminaryRegions);
+    }
+
     public void preparePlaceholders(final Map<String, IWorkingAreaLocation> pendingViews) {
         for (final Map.Entry<String, IWorkingAreaLocation> entry : pendingViews.entrySet()) {
             contentPane.showView(new PlaceholderView(entry.getKey()), entry.getValue(), false);

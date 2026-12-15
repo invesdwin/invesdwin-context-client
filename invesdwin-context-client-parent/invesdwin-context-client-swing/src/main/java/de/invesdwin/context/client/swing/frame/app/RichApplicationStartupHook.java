@@ -75,6 +75,9 @@ public class RichApplicationStartupHook implements IStartupHook {
                 if (delegate.isSaveRestorePersistentLayout()) {
                     configurePersistentLayout(application);
                 }
+                //a first start has no saved file to name the regions, so the application declares them instead - this
+                //is the difference between an early frame with a preview and an early frame that is just empty
+                persistentLayoutManager.prepareSkeletonIfAreaIsFree(delegate.getPreliminaryRegions());
 
                 setupFrame(application);
 

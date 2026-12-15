@@ -153,6 +153,31 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         assertRegionsAreReal("chart", "orderDetails", "positionManager");
     }
 
+    /**
+     * Two sources can put stand-ins on the screen: a saved layout (which names real dockable ids) and the
+     * application's preliminary regions (which cannot). They must not both act on the same start - the second would
+     * double up the regions the first already prepared, and a view that has already arrived needs nothing at all.
+     */
+    @Test
+    public void thePreliminarySkeletonOnlyAppliesWhileTheAreaIsFree() throws Exception {
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(skeleton()));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("an empty area takes the preliminary regions").containsExactlyInAnyOrder("chart", "orderDetails",
+                        "positionManager");
+        assertRegionsAreReal("chart", "orderDetails", "positionManager");
+
+        startFromAnEmptyStation();
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(skeleton()));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("a view is already open, so the preliminary skeleton must stand down").isEmpty();
+
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(Map.of()));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("nothing declared, nothing prepared").isEmpty();
+    }
+
     @Test
     public void theRealViewTakesThePlaceholdersRegionWhenItArrives() throws Exception {
         prepareSkeleton();

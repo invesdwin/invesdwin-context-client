@@ -131,7 +131,14 @@ public class ContentPane {
     }
 
     /**
-     * The ids of the open views that are only standing in for a view that has not arrived yet. A layout written while
+     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
+     */
+    public boolean hasOpenViews() {
+        return !id_visibleView.isEmpty();
+    }
+
+    /**
+     * The ids of the open views that are only standing in for a view that has not arrived yet; A layout written while
      * these are open would record the skeleton instead of the arrangement the user has once everything loaded.
      */
     public Set<String> getOpenPlaceholderIds() {
