@@ -221,6 +221,44 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         }
     }
 
+    /**
+     * A file with no version element is read as version 0 and must NOT be applied: it comes from a build before the
+     * region model was versioned, and its split-node ids (the old enum ordinals) sit in the integer space the framework
+     * now fills with its own generated ids. The guard as first written accepted it, because the check read
+     * "stampedVersion > 0 && != current". The file here is a real one this build wrote, with only the stamp element
+     * removed - an invented tree with no placeholder elements would be refused upstream and prove nothing (that version
+     * of the cell survived its own arm and was rebuilt).
+     */
+    @Test
+    public void anUnstampedLayoutFromAnOlderBuildIsNotApplied() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        show("orderDetails", WorkingAreaLocation.East);
+        final File legacyFile = File.createTempFile("client-swing-legacy-unstamped", ".xml");
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(legacyFile));
+            Assertions.assertThat(legacyFile.length()).as("a real stamped layout was written").isPositive();
+            final String stamped = Files.readFileToString(legacyFile);
+            final int placeholdersInFile = stamped.split("<placeholder>").length - 1;
+            Assertions.assertThat(placeholdersInFile).as("the file names both dockables").isGreaterThanOrEqualTo(2);
+            final String stripped = stamped.replaceAll("<invesdwinLayoutVersion[^>]*/>", "");
+            Assertions.assertThat(stripped).as("the stamp element is gone").doesNotContain("invesdwinLayoutVersion");
+            Files.writeStringToFile(legacyFile, stripped);
+            Assertions.assertThat(PersistentLayoutManager.readVersionStamp(legacyFile))
+                    .as("an unstamped file reads as version 0").isZero();
+
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reapplyRegions());
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(legacyFile));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("restoring this file would have opened a placeholder per dockable it names - the version guard"
+                            + " must refuse the file before that happens (placeholders in the file: "
+                            + placeholdersInFile + ")").isEmpty();
+        } finally {
+            legacyFile.delete();
+        }
+    }
+
     @Test
     public void resetPutsEveryViewBackIntoItsProgrammedRegion() throws Exception {
         startFromAnEmptyStation();

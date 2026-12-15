@@ -138,10 +138,13 @@ public class PersistentLayoutManager {
 
     public void restoreLayout(final File layoutFile) {
         final int stampedVersion = readVersionStamp(layoutFile);
-        if (stampedVersion > 0 && stampedVersion != LAYOUT_VERSION) {
-            LOG.info("Ignoring layout [%s]: it was written by layout version [%s], this build is version [%s] - "
-                    + "placing views in their programmed regions instead.", layoutFile.getAbsolutePath(),
-                    stampedVersion, LAYOUT_VERSION);
+        //a file without a stamp comes from a build before the region model was versioned - its split node ids live in
+        //the same integer space the framework now uses for its own generated nodes, so applying it under the current
+        //model is how "the layout is wrong and I cannot get rid of it" happens. It is refused like a foreign version.
+        if (stampedVersion != LAYOUT_VERSION) {
+            LOG.info("Ignoring layout [%s]: it is stamped version [%s] (0 means written before versioning existed),"
+                    + " this build is version [%s] - placing views in their programmed regions instead. Use Reset"
+                    + " Layout to discard the file.", layoutFile.getAbsolutePath(), stampedVersion, LAYOUT_VERSION);
             return;
         }
         final Set<String> placeholders = extractPlaceholders(layoutFile);
