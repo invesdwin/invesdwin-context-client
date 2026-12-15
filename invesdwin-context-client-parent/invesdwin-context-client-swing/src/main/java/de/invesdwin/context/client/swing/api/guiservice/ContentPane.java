@@ -21,6 +21,7 @@ import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
+import de.invesdwin.context.log.Log;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.collections.loadingcache.ALoadingCache;
@@ -32,6 +33,8 @@ import jakarta.inject.Inject;
 
 @ThreadSafe
 public class ContentPane {
+
+    private static final Log LOG = new Log(ContentPane.class);
 
     @GuardedBy("@EventDispatchThread")
     private final Map<String, AView<?, ?>> id_visibleView = ILockCollectionFactory.getInstance(false).newMap();
@@ -46,6 +49,14 @@ public class ContentPane {
 
     @Inject
     private de.invesdwin.context.client.swing.frame.content.ContentPaneView contentPaneView;
+
+    /**
+     * Whether this session declared its own first-start stand-ins (see {@link #enterSkeletonMode()}).
+     */
+    @GuardedBy("@EventDispatchThread")
+    private boolean skeletonMode;
+    @GuardedBy("@EventDispatchThread")
+    private boolean regionsReapplyQueued;
 
     /**
      * Throws an exception if the View has not been added yet.
@@ -96,6 +107,10 @@ public class ContentPane {
 
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reset() {
+        //the repair licence is tied to stand-ins that no longer exist once the content area is torn down: leaving it
+        //set would let a later displacement flatten an arrangement that has nothing to do with the skeleton
+        skeletonMode = false;
+        regionsReapplyQueued = false;
         final List<AView<?, ?>> viewsCopy = new ArrayList<>(id_visibleView.values());
         for (final AView<?, ?> view : viewsCopy) {
             removeView(view);
@@ -114,10 +129,11 @@ public class ContentPane {
      * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to is adopted instead
      * and never reaches this path.
      */
-    private void removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
+    private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
         if (view instanceof PlaceholderView) {
-            return;
+            return 0;
         }
+        int displaced = 0;
         for (final AView<?, ?> candidate : new ArrayList<>(id_visibleView.values())) {
             if (!(candidate instanceof PlaceholderView)) {
                 continue;
@@ -126,8 +142,10 @@ public class ContentPane {
             if (candidateDockable instanceof ContentPaneDockable
                     && ((ContentPaneDockable) candidateDockable).getLocation() == location) {
                 removeView(candidate);
+                displaced++;
             }
         }
+        return displaced;
     }
 
     /**
@@ -151,13 +169,121 @@ public class ContentPane {
         return ids;
     }
 
+    /**
+     * Called by {@code PersistentLayoutManager.preparePlaceholders} when an application declares stand-ins of its own.
+     * It is what licenses {@link #reapplyRegionsIfSkeletonMode()}, and the condition is the whole safety of that
+     * repair: a session that restored a saved arrangement, or that is asked to declare stand-ins once its views are
+     * already on screen, has real geometry that the repair would flatten back to the enum's programmed ratios
+     * ({@code WorkingAreaLocation} RATIO_EAST 0.3 / RATIO_SOUTH 0.3). So the licence is granted only while the content
+     * area is genuinely free, and it is withdrawn the moment the stand-ins it was armed for are gone.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void enterSkeletonMode() {
+        if (hasOpenViews()) {
+            LOG.info("Not licensing the region repair: the content area already has [%s] views open - re-applying the"
+                    + " programmed regions would discard the arrangement on screen.",
+                    Integer.valueOf(id_visibleView.size()));
+            return;
+        }
+        skeletonMode = true;
+    }
+
+    /**
+     * Whether this session currently holds the repair licence. Public for the cells: the two bounds of that licence
+     * (never on a restored session, never after its stand-ins are gone) have no geometric signature in the fixture -
+     * the same regions come out either way - so this is what can honestly be asserted.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public boolean isSkeletonMode() {
+        return skeletonMode;
+    }
+
+    /**
+     * A stand-in a real view displaces leaves the region structure broken: the centre leaf takes the full width and the
+     * other regions fall to a tab-height strip. Measured, not inferred - after one displacement per region, centre
+     * 1006x232 and the other two 1006x180, where the same three views placed without stand-ins measure 700x445,
+     * 296x445 and 1006x180; the same sequence with one re-apply at the end measures exactly the no-stand-in numbers.
+     * Ordering the calls the other way round (place first, then remove) changes nothing.
+     * <p>
+     * It fires once per declaration batch - when the last stand-in of that batch is displaced - and then withdraws the
+     * licence, so a live start pays one station re-deploy rather than one per arriving view, and nothing the user did
+     * after the preview completed can be reset by it.
+     */
+    private void reapplyRegionsIfSkeletonMode() {
+        if (!skeletonMode) {
+            return;
+        }
+        if (!getOpenPlaceholderIds().isEmpty()) {
+            //wait for the last stand-in of the batch: the arrangement is not complete mid-start anyway, and repairing
+            //per arrival would re-deploy the station once per view
+            return;
+        }
+        //the licence lives exactly as long as the stand-ins it was armed for. A view the user opens minutes into a
+        //session must not reset the dividers they have moved in the meantime.
+        skeletonMode = false;
+        if (regionsReapplyQueued) {
+            return;
+        }
+        regionsReapplyQueued = true;
+        EventDispatchThreadUtil.invokeLater(() -> {
+            regionsReapplyQueued = false;
+            reapplyRegions();
+        });
+    }
+
+    /**
+     * The order in which region asks must be issued for the working area to compose the intended layout: the centre
+     * first, then the side columns, then the full-width strips.
+     */
+    private static int regionRank(final AView<?, ?> view) {
+        final IDockable dockable = view.getDockable();
+        if (!(dockable instanceof ContentPaneDockable)) {
+            return Integer.MAX_VALUE;
+        }
+        final IWorkingAreaLocation location = ((ContentPaneDockable) dockable).getLocation();
+        if (location == null) {
+            return Integer.MAX_VALUE;
+        }
+        //the enum prints as "Center"/"East"/…, so the comparison is case-insensitive; a location from another
+        //implementation still ranks by the same words rather than silently all landing in one bucket
+        final String name = String.valueOf(location).toUpperCase(java.util.Locale.ROOT);
+        if (name.contains("CENT")) {
+            return 0;
+        }
+        if (name.contains("WEST")) {
+            return 1;
+        }
+        if (name.contains("EAST")) {
+            return 2;
+        }
+        if (name.contains("NORTH")) {
+            return 3;
+        }
+        if (name.contains("SOUTH")) {
+            return 4;
+        }
+        return 5;
+    }
+
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reapplyRegions() {
         //the skeleton first: the framework composes each new ask against the split nodes a previous arrangement left
         //behind, and those leftovers are what turn a region ask into a full-width row (see ContentPaneView.clearRegions)
         contentPaneView.clearRegions();
         final List<AView<?, ?>> views = new ArrayList<>(id_visibleView.values());
-        views.sort((a, b) -> a.getDockableUniqueId().compareTo(b.getDockableUniqueId()));
+        //region order first, id only as the tie-break: the split tree the framework builds depends on the order the
+        //asks arrive in, and sorting purely by dockable id made the repaired geometry depend on the names the views
+        //happen to have (measured: with ids that put South and East ahead of Centre alphabetically, an id-sorted
+        //re-apply leaves the layout collapsed at 1006x232 / 1006x180 / 1006x180 instead of 700x445 / 296x445 /
+        //1006x180 - the baseline it is supposed to restore)
+        views.sort((a, b) -> {
+            final int rankA = regionRank(a);
+            final int rankB = regionRank(b);
+            if (rankA != rankB) {
+                return Integer.compare(rankA, rankB);
+            }
+            return a.getDockableUniqueId().compareTo(b.getDockableUniqueId());
+        });
         for (final AView<?, ?> view : views) {
             final IDockable dockable = view.getDockable();
             if (!(dockable instanceof ContentPaneDockable)) {
@@ -290,13 +416,19 @@ public class ContentPane {
                     dockable.requestFocus();
                     returnView = view;
                 } else {
-                    removeRegionPlaceholders(location, view);
+                    final int displaced = removeRegionPlaceholders(location, view);
                     addView(view, location);
+                    if (displaced > 0) {
+                        reapplyRegionsIfSkeletonMode();
+                    }
                     returnView = view;
                 }
             } else {
-                removeRegionPlaceholders(location, view);
+                final int displaced = removeRegionPlaceholders(location, view);
                 addView(view, location);
+                if (displaced > 0) {
+                    reapplyRegionsIfSkeletonMode();
+                }
                 returnView = view;
             }
         }

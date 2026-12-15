@@ -284,6 +284,183 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
+     * The stand-ins must not cost the user their layout - the defect the live two-start witness exposed. With a
+     * first-start skeleton in place, the real views arrive into a layout that has already collapsed into full-width
+     * rows: the centre takes everything and the other regions fall to a tab-height strip. Measured offline against the
+     * app's own sequence (one centre, two east, two south): with stand-ins first the four non-central views end up
+     * `1006x0`, without them the same five views measure 700x450 / 296x450 / 1006x175. Placing before removing the
+     * stand-in changes nothing; re-asserting the region of the affected view changes nothing; re-applying the
+     * programmed regions once restores the baseline exactly.
+     * <p>
+     * The cell therefore measures a baseline in the same JVM and demands the same areas through the stand-in path,
+     * which is what pins {@code ContentPane.reapplyRegionsIfSkeletonMode} - and it drains the EDT first, because the
+     * repair is coalesced into one pass per cycle.
+     */
+    @Test
+    public void standInsDoNotCollapseTheRegionsTheyStandInFor() throws Exception {
+        startFromAnEmptyStation();
+        showAppViews();
+        final Map<String, String> baseline = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("strategyDetails"), view("positionManager"), view("alerts"));
+        Assertions.assertThat(baseline).as("five views placed with no stand-ins in the way").hasSize(5);
+
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("pending:chart", WorkingAreaLocation.Center);
+        standIns.put("pending:details", WorkingAreaLocation.East);
+        standIns.put("pending:manager", WorkingAreaLocation.South);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        showAppViews();
+        //the repair runs on the EDT after the views have been placed; an empty wait flushes that queue
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+
+        final Map<String, String> throughStandIns = DockingTestMeasurements.sizesOf(view("chart"),
+                view("orderDetails"), view("strategyDetails"), view("positionManager"), view("alerts"));
+        Assertions.assertThat(throughStandIns).as("the same five views, arriving over stand-ins").hasSize(5);
+        for (final String id : baseline.keySet()) {
+            Assertions.assertThat(areaOf(throughStandIns.get(id)))
+                    .as("[" + id + "] keeps the area it would have without stand-ins (without " + baseline.get(id)
+                            + ", with " + throughStandIns.get(id) + ")")
+                    .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
+        }
+    }
+
+    private void showAppViews() {
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+        contentPane.showView(new IdKeepingTestModelView("strategyDetails"), WorkingAreaLocation.East, false);
+        contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
+        contentPane.showView(new IdKeepingTestModelView("alerts"), WorkingAreaLocation.South, false);
+    }
+
+    private static long areaOf(final String size) {
+        final int x = size.indexOf('x');
+        return Long.parseLong(size.substring(0, x)) * Long.parseLong(size.substring(x + 1));
+    }
+
+    /**
+     * The repair must not depend on what the views are called. {@code reapplyRegions()} walks the open views, and an
+     * earlier version ordered them by dockable id - which made the restored geometry a side effect of the names, as the
+     * review panel predicted and a probe confirmed: with ids that sort South and East ahead of Centre, an id-ordered
+     * re-apply left the layout at 1006x232 / 1006x180 / 1006x180 instead of the 700x445 / 296x445 / 1006x180 baseline.
+     * The walk is now ordered by region (centre first, then the side columns, then the full-width strips) with the id
+     * only as a tie-break; this cell measures both sides with deliberately hostile ids.
+     */
+    @Test
+    public void theRepairDoesNotDependOnWhatTheViewsAreNamed() throws Exception {
+        startFromAnEmptyStation();
+        contentPane.showView(new IdKeepingTestModelView("zCentre"), WorkingAreaLocation.Center, false);
+        contentPane.showView(new IdKeepingTestModelView("aEast"), WorkingAreaLocation.East, false);
+        contentPane.showView(new IdKeepingTestModelView("bSouth"), WorkingAreaLocation.South, false);
+        final Map<String, String> baseline = DockingTestMeasurements.sizesOf(view("zCentre"), view("aEast"),
+                view("bSouth"));
+        Assertions.assertThat(baseline).as("baseline with alphabetically hostile ids").hasSize(3);
+
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put(PlaceholderView.STAND_IN_PREFIX + "c", WorkingAreaLocation.Center);
+        standIns.put(PlaceholderView.STAND_IN_PREFIX + "e", WorkingAreaLocation.East);
+        standIns.put(PlaceholderView.STAND_IN_PREFIX + "s", WorkingAreaLocation.South);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        contentPane.showView(new IdKeepingTestModelView("zCentre"), WorkingAreaLocation.Center, false);
+        contentPane.showView(new IdKeepingTestModelView("aEast"), WorkingAreaLocation.East, false);
+        contentPane.showView(new IdKeepingTestModelView("bSouth"), WorkingAreaLocation.South, false);
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+
+        final Map<String, String> repaired = DockingTestMeasurements.sizesOf(view("zCentre"), view("aEast"),
+                view("bSouth"));
+        Assertions.assertThat(repaired).as("the same three views arriving over stand-ins").hasSize(3);
+        for (final String id : baseline.keySet()) {
+            Assertions.assertThat(areaOf(repaired.get(id)))
+                    .as("[" + id + "] repaired to the baseline area regardless of id order (without "
+                            + baseline.get(id) + ", with stand-ins " + repaired.get(id) + ")")
+                    .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
+        }
+    }
+
+    /**
+     * The half the first version of the refusal missed. It was fed from {@code getPreliminaryRegions()}, which only
+     * one application in this stack overrides - the trading app declares its stand-ins dynamically
+     * ({@code TradingPendingRegionSkeleton} -> {@code preparePlaceholders}), and those ids therefore never reach the
+     * restore call as a declared set. Refusing by the shared {@code pending:} prefix covers both routes; this cell
+     * restores with an EMPTY declared set and still demands the ghosts stay out.
+     */
+    @Test
+    public void aPrefixedStandInIsRefusedEvenWhenNoDeclaredSetNamesIt() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put(PlaceholderView.STAND_IN_PREFIX + "chart", WorkingAreaLocation.Center);
+        standIns.put(PlaceholderView.STAND_IN_PREFIX + "details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both stand-ins displaced").isEmpty();
+
+        final File layoutFile = File.createTempFile("client-swing-prefix-refusal", ".xml");
+        Assertions.assertThat(layoutFile.delete()).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(Files.readFileToString(layoutFile).contains(PlaceholderView.STAND_IN_PREFIX))
+                    .as("the saved file does carry the stand-in records").isTrue();
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
+            //the single-argument form: an empty declared set, exactly what the trading route's start looks like
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("prefixed ids are refused on their own, and the real views still get their slots")
+                    .contains("chart", "orderDetails")
+                    .doesNotContain(PlaceholderView.STAND_IN_PREFIX + "chart",
+                            PlaceholderView.STAND_IN_PREFIX + "details");
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * The bound the review panel found missing: the repair licence must never attach to a session whose geometry is
+     * already on screen. In production the dangerous route is not the static declaration (which stands down when the
+     * area is busy) but the trading app's dynamic one - {@code TradingPendingRegionSkeleton.declareIfEmpty} only asks
+     * whether any *placeholder* is open, so a restored session whose restored placeholders have already been adopted
+     * would arm the licence and the next displacement would flatten the arrangement the file recorded.
+     */
+    @Test
+    public void aSessionThatAlreadyHasViewsOpenIsNeverLicensed() throws Exception {
+        startFromAnEmptyStation();
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        Assertions.assertThat(contentPane.isSkeletonMode()).as("nothing declared yet").isFalse();
+
+        final Map<String, IWorkingAreaLocation> late = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        late.put("pending:late", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(late));
+        Assertions.assertThat(contentPane.hasOpenViews()).as("the stand-in was still placed").isTrue();
+        Assertions.assertThat(contentPane.isSkeletonMode())
+                .as("but the repair is not licensed over views that are already on screen").isFalse();
+    }
+
+    /**
+     * The other bound: the licence lives exactly as long as the stand-ins it was armed for, so a view the user opens
+     * later in the session cannot reset the dividers they have moved since the start finished.
+     */
+    @Test
+    public void theLicenceExpiresWithTheStandInsItWasArmedFor() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("pending:chart", WorkingAreaLocation.Center);
+        standIns.put("pending:details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        Assertions.assertThat(contentPane.isSkeletonMode()).as("licensed while it stands in").isTrue();
+
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        Assertions.assertThat(contentPane.isSkeletonMode())
+                .as("still licensed while a stand-in remains - the batch is not drained").isTrue();
+
+        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the last stand-in is gone").isEmpty();
+        Assertions.assertThat(contentPane.isSkeletonMode())
+                .as("and with it the licence - a later manual open must not re-flatten the layout").isFalse();
+    }
+
+    /**
      * The ghost the live witness caught, and the law that closes it. A stand-in the real view displaced is closed, but
      * the framework keeps its location stored ({@code CControl}'s own javadoc on {@code removeDockable} says so while
      * {@code MissingCDockableStrategy.STORE} is in force), so the file saved at exit carries records for

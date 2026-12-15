@@ -114,6 +114,11 @@ public class PersistentLayoutManager {
     }
 
     public void preparePlaceholders(final Map<String, IWorkingAreaLocation> pendingViews) {
+        //every caller of THIS method is an application declaring stand-ins of its own - the preliminary skeleton and
+        //the trading app's pending-view declaration - while a restored layout builds its placeholders directly in
+        //restoreLayout. So the licence to re-apply programmed regions after a displacement belongs here, not in the
+        //preliminary branch: putting it there left the second route unlicensed.
+        contentPane.enterSkeletonMode();
         for (final Map.Entry<String, IWorkingAreaLocation> entry : pendingViews.entrySet()) {
             contentPane.showView(new PlaceholderView(entry.getKey()), entry.getValue(), false);
         }
@@ -169,7 +174,8 @@ public class PersistentLayoutManager {
     }
 
     /**
-     * @param declaredStandInIds the ids this application declares as its own first-start stand-ins. They must never be
+     * @param declaredStandInIds the ids this application declares as its own first-start stand-ins (ids carrying
+     *        {@link PlaceholderView#STAND_IN_PREFIX} are refused whether or not they appear here). They must never be
      *        restored: a stand-in id is invented, no real view will ever answer to it, and the framework keeps the
      *        location of one that was displaced (its own javadoc on {@code CControl.removeDockable} says the location
      *        stays stored while {@code MissingCDockableStrategy.STORE} is in force) - so a saved file carries those
@@ -191,7 +197,10 @@ public class PersistentLayoutManager {
         final Set<String> placeholders = ILockCollectionFactory.getInstance(false).newLinkedSet();
         final Set<String> refused = ILockCollectionFactory.getInstance(false).newLinkedSet();
         for (final String id : found) {
-            if (declaredStandInIds.contains(id)) {
+            if (declaredStandInIds.contains(id) || id.startsWith(PlaceholderView.STAND_IN_PREFIX)) {
+                //either this session named it, or it carries the stand-in prefix - the trading app declares its
+                //stand-ins later than startup, so its ids can never reach this method as a declared set, and the
+                //prefix is the only fact both routes share
                 refused.add(id);
             } else {
                 placeholders.add(id);
