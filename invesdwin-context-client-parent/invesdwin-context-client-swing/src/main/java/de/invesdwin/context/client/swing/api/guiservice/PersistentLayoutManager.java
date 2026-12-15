@@ -96,6 +96,10 @@ public class PersistentLayoutManager {
      */
     public void prepareSkeletonIfAreaIsFree(final Map<String, IWorkingAreaLocation> preliminaryRegions) {
         if (preliminaryRegions.isEmpty()) {
+            //worth the line: without it, "the application declared nothing" and "this code never ran" look identical in
+            //a run log - which is exactly how a first-start preview can silently fail to appear
+            LOG.info("No preliminary regions declared by this application - the early frame stays empty until a view"
+                    + " opens.");
             return;
         }
         if (contentPane.hasOpenViews()) {
