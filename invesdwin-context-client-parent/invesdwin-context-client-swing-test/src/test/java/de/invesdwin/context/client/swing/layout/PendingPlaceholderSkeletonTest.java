@@ -180,6 +180,41 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                 .isCloseTo(placeholderArea, org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
     }
 
+    /**
+     * The first-start skeleton is declared by region, not by id - an application cannot know the dockable id a view will
+     * use before the view exists. Such a stand-in has to leave the moment a real view fills its region: otherwise it
+     * sits there for the rest of the session, and while any placeholder is open no layout is saved at all. A
+     * placeholder that a view DOES bind to by id takes the other path and is adopted, not removed.
+     */
+    @Test
+    public void aDeclaredPlaceholderLeavesAsSoonAsItsRegionIsFilled() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        declared.put("pending:east", WorkingAreaLocation.East);
+        declared.put("pending:south", WorkingAreaLocation.South);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("two regions stand in").hasSize(2);
+
+        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("the east stand-in is gone, the south one is still pending").containsExactly("pending:south");
+        Assertions.assertThat(view("pending:east")).as("closed, not merely hidden").isNull();
+
+        final File layoutFile = File.createTempFile("client-swing-region-placeholder", ".xml");
+        Assertions.assertThat(layoutFile.delete()).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(layoutFile.exists()).as("one region is still pending, so nothing is written").isFalse();
+            contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the last stand-in filled").isEmpty();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(layoutFile.length())
+                    .as("with the skeleton filled, the arrangement is worth writing").isPositive();
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
     @Test
     public void aHalfLoadedStartIsNeverWrittenAsTheSavedLayout() throws Exception {
         prepareSkeleton();

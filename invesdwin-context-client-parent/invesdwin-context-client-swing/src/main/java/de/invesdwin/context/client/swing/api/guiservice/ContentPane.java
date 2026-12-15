@@ -108,6 +108,29 @@ public class ContentPane {
      * iterated a hash map could produce a different arrangement each time.
      */
     /**
+     * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
+     * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
+     * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
+     * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to is adopted instead
+     * and never reaches this path.
+     */
+    private void removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
+        if (view instanceof PlaceholderView) {
+            return;
+        }
+        for (final AView<?, ?> candidate : new ArrayList<>(id_visibleView.values())) {
+            if (!(candidate instanceof PlaceholderView)) {
+                continue;
+            }
+            final IDockable candidateDockable = candidate.getDockable();
+            if (candidateDockable instanceof ContentPaneDockable
+                    && ((ContentPaneDockable) candidateDockable).getLocation() == location) {
+                removeView(candidate);
+            }
+        }
+    }
+
+    /**
      * The ids of the open views that are only standing in for a view that has not arrived yet. A layout written while
      * these are open would record the skeleton instead of the arrangement the user has once everything loaded.
      */
@@ -260,10 +283,12 @@ public class ContentPane {
                     dockable.requestFocus();
                     returnView = view;
                 } else {
+                    removeRegionPlaceholders(location, view);
                     addView(view, location);
                     returnView = view;
                 }
             } else {
+                removeRegionPlaceholders(location, view);
                 addView(view, location);
                 returnView = view;
             }
@@ -358,6 +383,14 @@ public class ContentPane {
 
         final AView<?, ?> focusedView = id_visibleView.get(focusedDockable.getUniqueId());
         return focusedView;
+    }
+
+    /**
+     * The secondary index of open views by class. Package-visible for the cells: whether an adopted placeholder leaves
+     * it is an invariant nothing else here exposes, and the probe that settled it is recorded in the lane's note.
+     */
+    Map<String, AView<?, ?>> openViewsByClass(final Class<?> viewClass) {
+        return class_id_visibleView.get(viewClass);
     }
 
     private AView<?, ?> findViewWithEqualModel(final AView<?, ?> view) {

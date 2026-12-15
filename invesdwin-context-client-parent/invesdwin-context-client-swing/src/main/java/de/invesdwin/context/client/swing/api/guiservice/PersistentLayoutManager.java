@@ -60,6 +60,11 @@ public class PersistentLayoutManager {
 
     private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
     private static final String VERSION_ATTRIBUTE_NAME = "version";
+    /**
+     * The framework path a single dockable's placeholder element carries (CPlaceholderStrategy writes
+     * dock.single.&lt;encoded id&gt;).
+     */
+    private static final String SINGLE_PLACEHOLDER_PREFIX = "dock.single.";
 
     private static final Log LOG = new Log(PersistentLayoutManager.class);
 
@@ -202,7 +207,11 @@ public class PersistentLayoutManager {
         }
     }
 
-    private Set<String> extractPlaceholders(final File layoutFile) {
+    /**
+     * The dockable ids a layout file names. Package-visible for the cells: the id extraction has an escaping trap
+     * (dots inside an id are encoded as {@code \.}), and that is only pinnable at this seam.
+     */
+    static Set<String> extractPlaceholders(final File layoutFile) {
         final Set<String> result = ILockCollectionFactory.getInstance(false).newLinkedSet();
 
         try {
@@ -219,7 +228,17 @@ public class PersistentLayoutManager {
                     continue;
                 }
                 final String nodeValue = firstChild.getNodeValue();
-                final String encodedViewId = Strings.substringAfterLast(nodeValue, '.');
+                //NOT substringAfterLast('.'): the framework escapes a dot INSIDE an id as '\.', and our view ids are
+                //model-derived composites that do contain dots (ChartView - <model>), so the last dot is often the
+                //escaped one and the id comes back truncated - a placeholder that can never be bound
+                final String encodedViewId;
+                if (nodeValue.startsWith(SINGLE_PLACEHOLDER_PREFIX)) {
+                    encodedViewId = nodeValue.substring(SINGLE_PLACEHOLDER_PREFIX.length());
+                } else {
+                    LOG.info("Layout [%s] has a placeholder path this build does not recognise: [%s] - reading the last"
+                            + " segment, which may not match a view id.", layoutFile.getAbsolutePath(), nodeValue);
+                    encodedViewId = Strings.substringAfterLast(nodeValue, '.');
+                }
                 final String viewId = Path.decodeSegment(encodedViewId);
                 result.add(viewId);
             }
