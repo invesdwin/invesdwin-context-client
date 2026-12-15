@@ -70,6 +70,7 @@ public class PersistentLayoutManager {
      * dock.single.&lt;encoded id&gt;).
      */
     private static final String SINGLE_PLACEHOLDER_PREFIX = "dock.single.";
+    private static final String PLACEHOLDER_ELEMENT_NAME = "placeholder";
 
     private static final Log LOG = new Log(PersistentLayoutManager.class);
 
@@ -80,6 +81,7 @@ public class PersistentLayoutManager {
 
     private boolean autoSaveInstalled;
 
+
     /**
      * Puts one placeholder into each region whose view has not arrived yet, and keeps those slots alive. This is the
      * first-start case: with no saved layout there is nothing to restore, and an early frame would otherwise be an
@@ -87,8 +89,7 @@ public class PersistentLayoutManager {
      * views it will open and into which region - {@code PlaceholderView.getDockableUniqueId()} is the view id, so when
      * the real view arrives {@code ContentPane.showView} finds it by id and {@code AView.replaceView} adopts the
      * placeholder's spot in the tree.
-     */
-    /**
+     *
      * Prepares the preliminary skeleton, but only when the content area is genuinely free: a session that restored a
      * layout already has its placeholders, and a session whose views already opened needs neither. Without that guard
      * the two sources of stand-ins (a saved layout's ids and the application's static regions) would fight over the
@@ -164,6 +165,18 @@ public class PersistentLayoutManager {
     }
 
     public void restoreLayout(final File layoutFile) {
+        restoreLayout(layoutFile, java.util.Set.of());
+    }
+
+    /**
+     * @param declaredStandInIds the ids this application declares as its own first-start stand-ins. They must never be
+     *        restored: a stand-in id is invented, no real view will ever answer to it, and the framework keeps the
+     *        location of one that was displaced (its own javadoc on {@code CControl.removeDockable} says the location
+     *        stays stored while {@code MissingCDockableStrategy.STORE} is in force) - so a saved file carries those
+     *        records and each later start would reopen a tab nothing can fill. Pruning the file instead is not safe:
+     *        the records live in the framework's own {@code <child key=...>}/{@code <entry id=...>} persistence tree.
+     */
+    public void restoreLayout(final File layoutFile, final Set<String> declaredStandInIds) {
         final int stampedVersion = readVersionStamp(layoutFile);
         //a file without a stamp comes from a build before the region model was versioned - its split node ids live in
         //the same integer space the framework now uses for its own generated nodes, so applying it under the current
@@ -174,7 +187,22 @@ public class PersistentLayoutManager {
                     + " Layout to discard the file.", layoutFile.getAbsolutePath(), stampedVersion, LAYOUT_VERSION);
             return;
         }
-        final Set<String> placeholders = extractPlaceholders(layoutFile);
+        final Set<String> found = extractPlaceholders(layoutFile);
+        final Set<String> placeholders = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        final Set<String> refused = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        for (final String id : found) {
+            if (declaredStandInIds.contains(id)) {
+                refused.add(id);
+            } else {
+                placeholders.add(id);
+            }
+        }
+        if (!refused.isEmpty()) {
+            LOG.info("Not restoring [%s] slot(s) whose id this application declares as a first-start stand-in: [%s]"
+                    + " - no real view can ever answer to those ids, and the framework keeps the location of a"
+                    + " stand-in it displaced, so the saved file still carries their records.",
+                    Integer.valueOf(refused.size()), refused);
+        }
         if (placeholders.isEmpty()) {
             //nothing named in the file: applying it would only tear the running layout down
             LOG.info("Ignoring layout [%s]: it names no dockable to restore.", layoutFile.getAbsolutePath());
@@ -305,7 +333,7 @@ public class PersistentLayoutManager {
             final Document doc = dBuilder.parse(layoutFile);
             doc.getDocumentElement().normalize();
 
-            final NodeList nList = doc.getElementsByTagName("placeholder");
+            final NodeList nList = doc.getElementsByTagName(PLACEHOLDER_ELEMENT_NAME);
             for (int i = 0; i < nList.getLength(); i++) {
                 final Node item = nList.item(i);
                 final Node firstChild = item.getFirstChild();

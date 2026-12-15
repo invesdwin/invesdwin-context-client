@@ -3,8 +3,6 @@ package de.invesdwin.context.client.swing.frame.content;
 import java.awt.GridLayout;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
-import java.io.File;
-import java.io.IOException;
 
 import javax.annotation.concurrent.NotThreadSafe;
 import javax.swing.JFrame;
@@ -29,9 +27,9 @@ import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
-import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.app.DelegateRichApplication;
 import de.invesdwin.context.client.swing.util.Views;
+import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import de.invesdwin.util.swing.listener.KeyListenerSupport;
@@ -89,17 +87,7 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
                 }
 
                 if (e.isControlDown() && e.getKeyCode() == KeyEvent.VK_S) {
-                    try {
-                        final File storageDirectory = RichApplicationProperties.getStorageDirectory();
-                        final File layoutFile = new File(storageDirectory,
-                                PersistentLayoutManager.LAYOUT_FILE_NAME);
-                        control.writeXML(layoutFile);
-                        //the same stamp saveLayout writes, so a hand-saved layout is not mistaken for a stale
-                        //one on the next start
-                        PersistentLayoutManager.writeVersionStamp(layoutFile);
-                    } catch (final IOException e1) {
-                        //TODO: Log only in console or LogViewer ?
-                    }
+                    handSaveLayout();
                 }
             }
         });
@@ -265,6 +253,26 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
      * {@code CControl.removeStation} (which unregisters the dockables, so the next setVisible fails with "This CDockable
      * does not know its CControl") and deliberately not an empty perspective (which leaves every view at 0x0).
      */
+    /**
+     * Ctrl+S. Extracted from the key dispatcher so the choice of writer is reachable from a cell - the dispatcher is an
+     * anonymous listener only the framework calls, so without this seam nothing pins which writer a hand save uses.
+     * <p>
+     * It goes through {@link PersistentLayoutManager#saveLayout(java.io.File)} exactly like the auto-save hook does:
+     * that is the one writer that refuses to persist a skeleton while placeholders are still open and that leaves a log
+     * line either way. The version this replaces wrote the file itself and swallowed the failure in an empty catch, so
+     * "nothing happened" was indistinguishable from "saved" and a hand save during the early UI could persist the
+     * stand-ins over the user's arrangement.
+     */
+    public void handSaveLayout() {
+        final PersistentLayoutManager layoutManager = GuiService.get().getPersistentLayoutManager();
+        if (layoutManager != null) {
+            layoutManager.saveLayout(PersistentLayoutManager.getLayoutFile());
+        } else {
+            Err.process(new IllegalStateException("Ctrl+S: this application has no PersistentLayoutManager - the"
+                    + " hand save has nowhere to write"));
+        }
+    }
+
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void clearRegions() {
         workingArea.deploy(new CGrid(control));

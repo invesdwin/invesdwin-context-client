@@ -283,4 +283,97 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         }
     }
 
+    /**
+     * The ghost the live witness caught, and the law that closes it. A stand-in the real view displaced is closed, but
+     * the framework keeps its location stored ({@code CControl}'s own javadoc on {@code removeDockable} says so while
+     * {@code MissingCDockableStrategy.STORE} is in force), so the file saved at exit carries records for
+     * {@code pending:chart}/{@code pending:details}/{@code pending:manager} next to the five real views - and the next
+     * start reopens them as tabs nothing can fill (witnessed live at 18:41: the file restored "for [8] dockables" when
+     * only five names are real).
+     * <p>
+     * The fix is at the read, not the write: pruning those records means editing the framework's own
+     * {@code <child key=...>}/{@code <entry id=...>} persistence tree, which is easy to corrupt and hard to review.
+     * The application knows which ids are its own inventions, so restore refuses them - asserted together with its
+     * negative, because a filter that filters nothing looks identical to one that works.
+     */
+    @Test
+    public void restoreRefusesSlotsWhoseIdIsOneOfTheApplicationsOwnStandIns() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("ghost:center", WorkingAreaLocation.Center);
+        standIns.put("ghost:east", WorkingAreaLocation.East);
+        standIns.put("ghost:south", WorkingAreaLocation.South);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(standIns));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("three stand-ins open")
+                .containsOnly("ghost:center", "ghost:east", "ghost:south");
+
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+        contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("every stand-in displaced").isEmpty();
+
+        final File layoutFile = File.createTempFile("client-swing-ghost-restore", ".xml");
+        Assertions.assertThat(layoutFile.delete()).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final String xml = Files.readFileToString(layoutFile);
+            //the precondition, asserted rather than assumed: the framework did keep the records, which is what makes
+            //the read-side refusal necessary
+            Assertions.assertThat(xml.contains("ghost:")).as("the saved file does carry the stand-in records").isTrue();
+
+            //negative control first: without the declared ids, restore reopens exactly the ghosts the witness showed
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            //asserted per id, never by size: this suite runs in one JVM and other cells leave their own placeholders
+            //open, so an absolute count says nothing about what THIS restore did
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("an unfiltered restore reopens exactly the ghosts the live witness saw")
+                    .contains("ghost:center", "ghost:east", "ghost:south");
+
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile, standIns.keySet()));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("with the application's own stand-in ids named, those slots are refused")
+                    .doesNotContain("ghost:center", "ghost:east", "ghost:south");
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("and the real views still get the slots the file recorded for them")
+                    .contains("chart", "orderDetails", "positionManager");
+            for (final String ghost : new String[] { "ghost:center", "ghost:east", "ghost:south" }) {
+                Assertions.assertThat(view(ghost)).as("[" + ghost + "] never reopened").isNull();
+            }
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * The narrow half of the same rule: a dockable the USER closed keeps its stored slot, which is how it comes back
+     * where they put it. Without this control the prune above is indistinguishable from a blanket purge that would
+     * quietly destroy half the point of saving.
+     */
+    @Test
+    public void aViewTheUserClosedKeepsItsSlotInTheSavedFile() throws Exception {
+        startFromAnEmptyStation();
+        final TestModelView kept = contentPane.showView(new IdKeepingTestModelView("chart"),
+                WorkingAreaLocation.Center, false);
+        final TestModelView closed = contentPane.showView(new IdKeepingTestModelView("orderDetails"),
+                WorkingAreaLocation.East, false);
+        Assertions.assertThat(kept).as("centre view placed").isNotNull();
+        Assertions.assertThat(closed).as("east view placed").isNotNull();
+        EventDispatchThreadUtil.invokeAndWait(() -> contentPane.removeView(closed));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no stand-in is involved here").isEmpty();
+
+        final File layoutFile = File.createTempFile("client-swing-closed-keeps-slot", ".xml");
+        Assertions.assertThat(layoutFile.delete()).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final String xml = Files.readFileToString(layoutFile);
+            Assertions.assertThat(xml).as("the view the user closed keeps its place in the file, because the prune"
+                    + " drops only stand-ins this session declared").contains("dock.single.orderDetails");
+            Assertions.assertThat(xml).as("and the open one is there too").contains("dock.single.chart");
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
 }

@@ -15,7 +15,9 @@ import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
+import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
+import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.test.FrameFixtureStub;
 import de.invesdwin.context.test.ATest;
@@ -52,6 +54,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     @Inject
     private ContentPane contentPane;
+    @Inject
+    private ContentPaneView contentPaneView;
     @Inject
     private FrameFixtureStub frameFixtureStub;
 
@@ -366,6 +370,55 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     ).isLessThan(widthOf(south));
             Assertions.assertThat(heightOf(south)).as("the south region stays a strip under the row above it (south="
                     + south + ", centre=" + centre + ")").isLessThan(heightOf(centre));
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * Ctrl+S is a second way the file gets written, so it has to obey the same two laws as the auto-save: never
+     * persist a skeleton, and never fail quietly. The writer is reached through {@code ContentPaneView.handSaveLayout}
+     * rather than by simulating a key event - the key dispatcher is an anonymous listener that only the framework
+     * calls, so without that seam nothing in the suite pins which writer a hand save uses.
+     */
+    @Test
+    public void theHandSaveWritesTheStampedFileAtTheApplicationsOwnPath() throws Exception {
+        startFromAnEmptyStation();
+        final File layoutFile = PersistentLayoutManager.getLayoutFile();
+        layoutFile.delete();
+        try {
+            show("handChart", WorkingAreaLocation.Center);
+            show("handOrders", WorkingAreaLocation.East);
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
+            Assertions.assertThat(layoutFile.exists()).as("a hand save with real views open writes the file").isTrue();
+            Assertions.assertThat(PersistentLayoutManager.readVersionStamp(layoutFile))
+                    .as("the hand-saved file carries this build's layout version")
+                    .isEqualTo(PersistentLayoutManager.LAYOUT_VERSION);
+            Assertions.assertThat(Files.readFileToString(layoutFile))
+                    .as("the hand-saved file names the dockables").contains("dock.single.hand");
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    @Test
+    public void theHandSaveRefusesToOverwriteAGoodFileWithASkeleton() throws Exception {
+        startFromAnEmptyStation();
+        final File layoutFile = PersistentLayoutManager.getLayoutFile();
+        layoutFile.delete();
+        try {
+            show("handChart", WorkingAreaLocation.Center);
+            show("handOrders", WorkingAreaLocation.East);
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
+            Assertions.assertThat(layoutFile.exists()).as("the good arrangement is on disk first").isTrue();
+            final String good = Files.readFileToString(layoutFile);
+
+            //a stand-in now open means the arrangement on screen is incomplete: pressing Ctrl+S here must leave the
+            //file alone, exactly as the auto-save does when the frame is hidden during the early UI
+            contentPane.showView(new PlaceholderView("pending:late"), WorkingAreaLocation.South, false);
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
+            Assertions.assertThat(Files.readFileToString(layoutFile))
+                    .as("the guard refused, so the file still holds the arrangement it had").isEqualTo(good);
         } finally {
             layoutFile.delete();
         }
