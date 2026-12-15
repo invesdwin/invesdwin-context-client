@@ -10,6 +10,7 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
+import javax.swing.JMenuItem;
 import javax.xml.transform.stream.StreamResult;
 
 import org.w3c.dom.Document;
@@ -24,11 +25,13 @@ import de.invesdwin.context.client.swing.api.hook.RichApplicationHookSupport;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
+import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.lang.Files;
+import de.invesdwin.util.swing.Dialogs;
 import de.invesdwin.util.lang.string.Strings;
 import jakarta.inject.Inject;
 
@@ -175,7 +178,39 @@ public class PersistentLayoutManager {
     }
 
     /**
-     * Drops the saved arrangement and puts every visible view back into the region it asked for. The saved file is
+     * Where this installation keeps its layout. Static because the menu factory, the startup hook and the reset path all
+     * need the same answer, and an unexposed path is how a feature ends up with no entry point.
+     */
+    public static File getLayoutFile() {
+        return new File(RichApplicationProperties.getStorageDirectory(), LAYOUT_FILE_NAME);
+    }
+
+    /**
+     * Resets the layout of this installation (the file named by {@link #getLayoutFile()}).
+     */
+    public void resetLayout() {
+        resetLayout(getLayoutFile());
+    }
+
+    /**
+     * A menu entry for the above, with the confirmation the user deserves before their arrangement is discarded:
+     * the reset is the escape hatch for "the layout is wrong and I cannot fix it", so it has to be reachable without
+     * hunting for a file in the config directory.
+     */
+    public JMenuItem newResetLayoutMenuItem() {
+        final JMenuItem item = new JMenuItem("Reset Layout");
+        item.setName("resetLayout");
+        item.addActionListener(e -> {
+            if (Dialogs.showConfirmDialog(null, "Reset the window layout to this build's default? Your saved"
+                    + " arrangement will be discarded.") == javax.swing.JOptionPane.OK_OPTION) {
+                resetLayout();
+            }
+        });
+        return item;
+    }
+
+    /**
+     * Drops the saved arrangement and puts every visible view back into the region it asked for; The saved file is
      * removed rather than ignored, so the next start does not restore what was just discarded, and the working area's
      * skeleton is cleared before the views are re-placed - re-applying the regions against the split nodes the discarded
      * arrangement left behind is what made the same asks produce a different layout.

@@ -16,7 +16,6 @@ import de.invesdwin.context.client.swing.api.IRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
-import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.StandaloneDockable;
 import de.invesdwin.context.client.swing.frame.menu.MenuBarView;
@@ -136,8 +135,7 @@ public class RichApplicationStartupHook implements IStartupHook {
     }
 
     private void configurePersistentLayout(final DelegateRichApplication application) {
-        final File layoutFile = new File(RichApplicationProperties.getStorageDirectory(),
-                PersistentLayoutManager.LAYOUT_FILE_NAME);
+        final File layoutFile = PersistentLayoutManager.getLayoutFile();
         //the hook first and unconditionally: a first session has no file to restore, and returning early there used to
         //skip the hook too, so that session never saved the arrangement its user had just built
         persistentLayoutManager.installAutoSave(layoutFile);

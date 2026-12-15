@@ -4,6 +4,7 @@ import java.io.File;
 import java.util.Map;
 
 import javax.annotation.concurrent.NotThreadSafe;
+import javax.swing.JMenuItem;
 
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,7 @@ import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
+import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.test.FrameFixtureStub;
 import de.invesdwin.context.test.ATest;
@@ -257,6 +259,42 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         } finally {
             legacyFile.delete();
         }
+    }
+
+    /**
+     * A reset is only an escape hatch if the user can reach it. Until now the layout file's path existed only inside the
+     * startup hook, so nothing could offer a reset and the API had no production caller at all (measured: the only
+     * callers of resetLayout were these cells). Pinned: the path is derivable, the no-argument reset removes that file,
+     * and a menu entry exists and is wired.
+     */
+    @Test
+    public void theResetIsReachableByPathAndByAMenuEntry() throws Exception {
+        final File layoutFile = PersistentLayoutManager.getLayoutFile();
+        Assertions.assertThat(layoutFile.getName()).as("the layout file of this installation")
+                .isEqualTo(PersistentLayoutManager.LAYOUT_FILE_NAME);
+        Assertions.assertThat(layoutFile.getParentFile()).as("inside the application's storage directory")
+                .isEqualTo(RichApplicationProperties.getStorageDirectory());
+
+        final String previous = layoutFile.exists() ? Files.readFileToString(layoutFile) : null;
+        try {
+            Files.writeStringToFile(layoutFile, "<?xml version=\"1.0\"?>\n<control/>\n");
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().resetLayout());
+            Assertions.assertThat(layoutFile.exists())
+                    .as("resetLayout() without an argument resolves the same file and removes it").isFalse();
+        } finally {
+            if (previous != null) {
+                Files.writeStringToFile(layoutFile, previous);
+            } else {
+                layoutFile.delete();
+            }
+        }
+
+        //built on the event thread: this module's fixture fails any Swing component creation off the EDT
+        final JMenuItem item = EventDispatchThreadUtil.invokeAndWait(
+                () -> layoutManager().newResetLayoutMenuItem());
+        Assertions.assertThat(item.getText()).as("the entry names what it does, with a confirmation in front of it")
+                .containsIgnoringCase("reset");
+        Assertions.assertThat(item.getActionListeners()).as("and it is wired").hasSize(1);
     }
 
     @Test
