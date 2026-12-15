@@ -79,6 +79,13 @@ public class RichApplicationStartupHook implements IStartupHook {
                 }
 
                 setupFrame(application);
+
+                if (frameVisibilityFor(delegate.isShowMainFrameDuringStartup(),
+                        delegate.isHideMainFrameOnStartup()) == FrameVisibility.DURING_STARTUP) {
+                    //the skeleton (placeholders plus the status bar) is on the frame at this point, so the user sees
+                    //what is being waited for instead of a splash that disappears into nothing
+                    application.showMainFrame();
+                }
             }
         });
 
@@ -96,7 +103,8 @@ public class RichApplicationStartupHook implements IStartupHook {
                             if (!delegate.isKeepSplashVisible()) {
                                 ConfiguredSplashScreen.INSTANCE.dispose();
                             }
-                            if (!delegate.isHideMainFrameOnStartup()) {
+                            if (frameVisibilityFor(delegate.isShowMainFrameDuringStartup(),
+                                    delegate.isHideMainFrameOnStartup()) == FrameVisibility.AFTER_STARTUP) {
                                 application.showMainFrame();
                             }
                         }
@@ -104,6 +112,28 @@ public class RichApplicationStartupHook implements IStartupHook {
                 }.start();
             }
         });
+    }
+
+    /**
+     * When the main frame is shown. A decision over the two delegate flags rather than two independent ifs, because the
+     * interaction between them IS the behaviour: an application may want the frame hidden until a view opens (the old
+     * blocking design), shown once startup hooks are done, or shown immediately with a placeholder skeleton. The early
+     * flag wins: {@code showMainFrame()} returns when the frame is already visible, so the late path has nothing to
+     * undo.
+     */
+    enum FrameVisibility {
+        DURING_STARTUP, AFTER_STARTUP, UNTIL_A_VIEW_OPENS
+    }
+
+    static FrameVisibility frameVisibilityFor(final boolean showMainFrameDuringStartup,
+            final boolean hideMainFrameOnStartup) {
+        if (showMainFrameDuringStartup) {
+            return FrameVisibility.DURING_STARTUP;
+        }
+        if (hideMainFrameOnStartup) {
+            return FrameVisibility.UNTIL_A_VIEW_OPENS;
+        }
+        return FrameVisibility.AFTER_STARTUP;
     }
 
     private void configurePersistentLayout(final DelegateRichApplication application) {

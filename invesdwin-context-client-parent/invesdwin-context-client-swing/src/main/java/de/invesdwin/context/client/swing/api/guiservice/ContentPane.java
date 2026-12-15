@@ -3,6 +3,7 @@ package de.invesdwin.context.client.swing.api.guiservice;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
@@ -18,6 +19,7 @@ import de.invesdwin.context.client.swing.frame.content.IReusingWorkingAreaLocati
 import de.invesdwin.context.client.swing.api.view.AModel;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
+import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
@@ -105,6 +107,20 @@ public class ContentPane {
      * on purpose: the split tree the framework builds depends on the order the asks arrive in, so a reset that
      * iterated a hash map could produce a different arrangement each time.
      */
+    /**
+     * The ids of the open views that are only standing in for a view that has not arrived yet. A layout written while
+     * these are open would record the skeleton instead of the arrangement the user has once everything loaded.
+     */
+    public Set<String> getOpenPlaceholderIds() {
+        final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        for (final AView<?, ?> view : id_visibleView.values()) {
+            if (view instanceof PlaceholderView) {
+                ids.add(view.getId());
+            }
+        }
+        return ids;
+    }
+
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reapplyRegions() {
         //the skeleton first: the framework composes each new ask against the split nodes a previous arrangement left

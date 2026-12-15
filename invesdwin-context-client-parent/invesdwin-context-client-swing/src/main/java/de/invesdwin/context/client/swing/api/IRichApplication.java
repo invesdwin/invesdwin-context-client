@@ -15,6 +15,14 @@ public interface IRichApplication {
 
     boolean isHideMainFrameOnStartup();
 
+    /**
+     * Whether the main frame becomes visible as soon as it is built - with a placeholder in every region whose view has
+     * not arrived yet - or only once a view actually opens. An early frame is what lets the bottom status panel report
+     * progress while initialisation runs; it does not change when a view's CONTENT opens, which the strategy still
+     * decides on supply.
+     */
+    boolean isShowMainFrameDuringStartup();
+
     AMainFrameCloseOperation getMainFrameCloseOperation();
 
     boolean isKeepSplashVisible();

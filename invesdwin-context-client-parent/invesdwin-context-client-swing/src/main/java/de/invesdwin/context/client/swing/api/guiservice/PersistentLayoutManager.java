@@ -2,6 +2,7 @@ package de.invesdwin.context.client.swing.api.guiservice;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Map;
 import java.util.Set;
 
 import javax.annotation.concurrent.ThreadSafe;
@@ -20,6 +21,7 @@ import bibliothek.gui.dock.common.MissingCDockableStrategy;
 import bibliothek.util.Path;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
+import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
@@ -66,9 +68,35 @@ public class PersistentLayoutManager {
     @Inject
     private ContentPaneView contentPaneView;
 
+    /**
+     * Puts one placeholder into each region whose view has not arrived yet, and keeps those slots alive. This is the
+     * first-start case: with no saved layout there is nothing to restore, and an early frame would otherwise be an
+     * empty grey area for the whole of initialisation. The declaration comes from the application, which knows which
+     * views it will open and into which region - {@code PlaceholderView.getDockableUniqueId()} is the view id, so when
+     * the real view arrives {@code ContentPane.showView} finds it by id and {@code AView.replaceView} adopts the
+     * placeholder's spot in the tree.
+     */
+    public void preparePlaceholders(final Map<String, IWorkingAreaLocation> pendingViews) {
+        for (final Map.Entry<String, IWorkingAreaLocation> entry : pendingViews.entrySet()) {
+            contentPane.showView(new PlaceholderView(entry.getKey()), entry.getValue(), false);
+        }
+        //a placeholder whose real view has not arrived yet keeps its slot instead of being purged
+        contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
+        LOG.info("Prepared a placeholder skeleton for [%s] pending views: [%s].", pendingViews.size(),
+                pendingViews.keySet());
+    }
+
     public void saveLayout(final File layoutFile) {
         //was "//not yet": the arrangement could only ever be saved by hand with Ctrl+S, which is why restoring it was
         //the only way the app ever got the layout its users wanted
+        final Set<String> pending = contentPane.getOpenPlaceholderIds();
+        if (!pending.isEmpty()) {
+            //the arrangement is saved when the frame is hidden, which on an early-UI start can happen while the
+            //placeholders are still open; persisting that skeleton would replace the user's layout with placeholders
+            LOG.info("Not writing layout [%s]: [%s] views are still pending - [%s].", layoutFile.getAbsolutePath(),
+                    pending.size(), pending);
+            return;
+        }
         try {
             Files.forceMkdir(layoutFile.getParentFile());
             contentPaneView.getControl().writeXML(layoutFile);

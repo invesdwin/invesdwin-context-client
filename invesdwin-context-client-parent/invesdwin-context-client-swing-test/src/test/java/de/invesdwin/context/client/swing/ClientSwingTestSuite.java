@@ -5,12 +5,15 @@ import javax.annotation.concurrent.Immutable;
 import org.junit.platform.suite.api.SelectClasses;
 import org.junit.platform.suite.api.Suite;
 
+import de.invesdwin.context.client.swing.frame.app.FrameVisibilityDecisionTest;
+import de.invesdwin.context.client.swing.layout.PendingPlaceholderSkeletonTest;
 import de.invesdwin.context.client.swing.layout.WorkingAreaLayoutPersistenceTest;
 import de.invesdwin.context.client.swing.layout.WorkingAreaRegionGeometryTest;
 
 @Suite
 @SelectClasses({ TestModelViewTest.class, BindingThreadAffinityTest.class,
-        WorkingAreaRegionGeometryTest.class, WorkingAreaLayoutPersistenceTest.class })
+        WorkingAreaRegionGeometryTest.class, WorkingAreaLayoutPersistenceTest.class,
+        PendingPlaceholderSkeletonTest.class, FrameVisibilityDecisionTest.class })
 @Immutable
 public class ClientSwingTestSuite {
 
