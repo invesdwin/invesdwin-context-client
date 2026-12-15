@@ -18,7 +18,6 @@ import de.invesdwin.context.client.swing.test.FrameFixtureStub;
 import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
-import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.lang.Files;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Inject;
@@ -94,34 +93,14 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         return contentPane.showView(new IdKeepingTestModelView(id), region);
     }
 
-    private Map<String, String> sizesOf(final TestModelView... views) throws Exception {
-        return EventDispatchThreadUtil.invokeAndWait(() -> {
-            final Map<String, String> sizes = ILockCollectionFactory.getInstance(false)
-                    .newLinkedMap();
-            for (final TestModelView view : views) {
-                Assertions.assertThat(view.getDockable()).as("view [%s] is on screen", view.getId())
-                        .isNotNull();
-                sizes.put(view.getId(), view.getDockable().getComponent().getWidth() + "x"
-                        + view.getDockable().getComponent().getHeight());
-            }
-            return sizes;
-        });
-    }
 
-    private static String describe(final Map<String, String> sizes) {
-        final StringBuilder builder = new StringBuilder(" sizes:");
-        for (final Map.Entry<String, String> entry : sizes.entrySet()) {
-            builder.append("\n   ").append(entry.getKey()).append('=').append(entry.getValue());
-        }
-        return builder.toString();
-    }
 
     @Test
     public void savingWritesAStampedLayoutFile() throws Exception {
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
         final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
         final TestModelView positionManager = show("positionManager", WorkingAreaLocation.South);
-        Assertions.assertThat(sizesOf(chart, orderDetails, positionManager)).as("three views placed").hasSize(3);
+        Assertions.assertThat(DockingTestMeasurements.sizesOf(chart, orderDetails, positionManager)).as("three views placed").hasSize(3);
 
         final File layoutFile = File.createTempFile("client-swing-save", ".xml");
         try {
@@ -145,7 +124,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
         final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
         final TestModelView positionManager = show("positionManager", WorkingAreaLocation.South);
-        final Map<String, String> saved = sizesOf(chart, orderDetails, positionManager);
+        final Map<String, String> saved = DockingTestMeasurements.sizesOf(chart, orderDetails, positionManager);
         Assertions.assertThat(saved).as("three views placed").hasSize(3);
 
         final File layoutFile = File.createTempFile("client-swing-restore", ".xml");
@@ -158,14 +137,15 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             final TestModelView positionManagerAgain = show("positionManager", WorkingAreaLocation.South);
             final TestModelView orderDetailsAgain = show("orderDetails", WorkingAreaLocation.East);
             final TestModelView chartAgain = show("chart", WorkingAreaLocation.Center);
-            final Map<String, String> restored = sizesOf(chartAgain, orderDetailsAgain, positionManagerAgain);
-            Assertions.assertThat(restored).as("three views after restore" + describe(restored)).hasSize(3);
+            final Map<String, String> restored = DockingTestMeasurements.sizesOf(chartAgain,
+                    orderDetailsAgain, positionManagerAgain);
+            Assertions.assertThat(restored).as("three views after restore" + DockingTestMeasurements.describe(restored)).hasSize(3);
             for (final String id : saved.keySet()) {
                 //tolerated by a few pixels: the framework settles dividers over the layout passes, and the fact under
                 //test is that the view came back into the same region, not that the divider lands on the same pixel
                 Assertions.assertThat(areaOf(restored.get(id)))
                         .as("[" + id + "] area within the settle tolerance of the region the file recorded; saved"
-                                + describe(saved) + " restored" + describe(restored))
+                                + DockingTestMeasurements.describe(saved) + " restored" + DockingTestMeasurements.describe(restored))
                         .isCloseTo(areaOf(saved.get(id)), org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
             }
         } finally {
@@ -176,7 +156,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     @Test
     public void aLayoutFromAnotherVersionIsNotApplied() throws Exception {
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
-        final Map<String, String> before = sizesOf(chart);
+        final Map<String, String> before = DockingTestMeasurements.sizesOf(chart);
         Assertions.assertThat(before).as("one view placed before the stale restore").hasSize(1);
 
         final File staleFile = File.createTempFile("client-swing-stale", ".xml");
@@ -186,9 +166,9 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             Assertions.assertThat(PersistentLayoutManager.readVersionStamp(staleFile))
                     .as("the stale stamp is readable").isEqualTo(999);
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(staleFile));
-            final Map<String, String> after = sizesOf(chart);
+            final Map<String, String> after = DockingTestMeasurements.sizesOf(chart);
             Assertions.assertThat(after).as("the running layout was not torn down by an incompatible file; before"
-                    + describe(before) + " after" + describe(after)).isEqualTo(before);
+                    + DockingTestMeasurements.describe(before) + " after" + DockingTestMeasurements.describe(after)).isEqualTo(before);
         } finally {
             staleFile.delete();
         }
@@ -199,9 +179,9 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
         final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
         final TestModelView positionManager = show("positionManager", WorkingAreaLocation.South);
-        final Map<String, String> programmed = sizesOf(chart, orderDetails, positionManager);
+        final Map<String, String> programmed = DockingTestMeasurements.sizesOf(chart, orderDetails, positionManager);
         Assertions.assertThat(programmed).as("three views placed").hasSize(3);
-        Assertions.assertThat(programmed.get("chart")).as("the centre is not the whole area" + describe(programmed))
+        Assertions.assertThat(programmed.get("chart")).as("the centre is not the whole area" + DockingTestMeasurements.describe(programmed))
                 .isNotEqualTo(programmed.get("positionManager"));
 
         final File layoutFile = File.createTempFile("client-swing-reset", ".xml");
@@ -209,8 +189,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().resetLayout(layoutFile));
             Assertions.assertThat(layoutFile.exists()).as("the saved arrangement is gone, not merely ignored").isFalse();
-            final Map<String, String> afterReset = sizesOf(chart, orderDetails, positionManager);
-            Assertions.assertThat(afterReset).as("views still open and back in their regions" + describe(afterReset))
+            final Map<String, String> afterReset = DockingTestMeasurements.sizesOf(chart, orderDetails, positionManager);
+            Assertions.assertThat(afterReset).as("views still open and back in their regions" + DockingTestMeasurements.describe(afterReset))
                     .isEqualTo(programmed);
         } finally {
             layoutFile.delete();
