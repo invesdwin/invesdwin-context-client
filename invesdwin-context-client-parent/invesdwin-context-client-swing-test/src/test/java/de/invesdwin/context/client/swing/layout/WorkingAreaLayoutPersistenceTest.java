@@ -80,6 +80,14 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     }
 
+    private static int widthOf(final String size) {
+        return Integer.parseInt(size.substring(0, size.indexOf('x')));
+    }
+
+    private static int heightOf(final String size) {
+        return Integer.parseInt(size.substring(size.indexOf('x') + 1));
+    }
+
     private static long areaOf(final String size) {
         final int x = size.indexOf('x');
         return Long.parseLong(size.substring(0, x)) * Long.parseLong(size.substring(x + 1));
@@ -192,6 +200,56 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             final Map<String, String> afterReset = DockingTestMeasurements.sizesOf(chart, orderDetails, positionManager);
             Assertions.assertThat(afterReset).as("views still open and back in their regions" + DockingTestMeasurements.describe(afterReset))
                     .isEqualTo(programmed);
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * What a reset has to clear is the station, not only the views. Closing a view removes its dockable but the split
+     * nodes it created stay in the tree, and the next placement composes against those leftovers. Measured on this box
+     * with the same harness as the cells above: centre, east and south on a fresh tree are 1104x573, 468x573 and
+     * 1582x228; the same three asked after an arrangement had been used and closed come out as three full-width rows
+     * (1582x401, 1582x270, 1582x98), because the fresh centre ask wrapped a new node around the leftover subtree. So
+     * {@code resetLayout} empties the working area's skeleton before it re-applies the programmed regions - and the
+     * views that stay open come back at exactly the geometry the region contract promises.
+     */
+    @Test
+    public void aResetRebuildsTheSkeletonAnEarlierArrangementLeftBehind() throws Exception {
+        final TestModelView chart = show("chart", WorkingAreaLocation.Center);
+        final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
+        final TestModelView positionManager = show("positionManager", WorkingAreaLocation.South);
+        final Map<String, String> programmed = DockingTestMeasurements.sizesOf(chart, orderDetails, positionManager);
+        Assertions.assertThat(programmed).as("three views placed").hasSize(3);
+
+        //a second arrangement opened and closed again - its dockables go, its split nodes stay
+        final TestModelView alerts = show("alerts", WorkingAreaLocation.North);
+        final TestModelView journal = show("journal", WorkingAreaLocation.West);
+        Assertions.assertThat(DockingTestMeasurements.sizesOf(alerts, journal)).as("two more views placed").hasSize(2);
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            contentPane.removeView(alerts);
+            contentPane.removeView(journal);
+        });
+
+        final File layoutFile = File.createTempFile("client-swing-reset-skeleton", ".xml");
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().resetLayout(layoutFile));
+            final Map<String, String> afterReset = DockingTestMeasurements.sizesOf(chart, orderDetails,
+                    positionManager);
+            //the structure the region contract promises, spelled out instead of compared to a remembered pixel map:
+            //centre beside east in one row, south as a full-width strip under them. The same three asks before this
+            //reset sit in equal-width rows, which is the leftover tree composing the new asks against the old ones.
+            final String centre = afterReset.get("chart");
+            final String east = afterReset.get("orderDetails");
+            final String south = afterReset.get("positionManager");
+            Assertions.assertThat(heightOf(centre)).as("centre and east sit in one row, so they are equally tall"
+                    + " (centre=" + centre + ", east=" + east + ")").isEqualTo(heightOf(east));
+            Assertions.assertThat(widthOf(centre)).as("the centre is a column beside the east panel and not the full"
+                    + " width (before" + DockingTestMeasurements.describe(programmed) + " after reset"
+                    + DockingTestMeasurements.describe(afterReset) + " - equal widths mean the tree stacked rows)"
+                    ).isLessThan(widthOf(south));
+            Assertions.assertThat(heightOf(south)).as("the south region stays a strip under the row above it (south="
+                    + south + ", centre=" + centre + ")").isLessThan(heightOf(centre));
         } finally {
             layoutFile.delete();
         }

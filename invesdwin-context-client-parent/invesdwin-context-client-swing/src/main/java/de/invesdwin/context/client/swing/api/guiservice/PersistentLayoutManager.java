@@ -117,7 +117,9 @@ public class PersistentLayoutManager {
 
     /**
      * Drops the saved arrangement and puts every visible view back into the region it asked for. The saved file is
-     * removed rather than ignored, so the next start does not restore what was just discarded.
+     * removed rather than ignored, so the next start does not restore what was just discarded, and the working area's
+     * skeleton is cleared before the views are re-placed - re-applying the regions against the split nodes the discarded
+     * arrangement left behind is what made the same asks produce a different layout.
      */
     public void resetLayout(final File layoutFile) {
         if (layoutFile.exists() && !layoutFile.delete()) {

@@ -21,6 +21,8 @@ import bibliothek.gui.dock.common.mode.ExtendedMode;
 import bibliothek.gui.dock.control.focus.DefaultFocusRequest;
 import bibliothek.gui.dock.event.DockableFocusEvent;
 import bibliothek.gui.dock.event.DockableFocusListener;
+import de.invesdwin.aspects.annotation.EventDispatchThread;
+import de.invesdwin.aspects.annotation.EventDispatchThread.InvocationType;
 import de.invesdwin.context.client.swing.api.IRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
@@ -246,6 +248,26 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
 
     public CWorkingArea getWorkingArea() {
         return workingArea;
+    }
+
+    /**
+     * Returns the working area to an empty skeleton: every split node an earlier arrangement created is dropped, while
+     * the dockables themselves stay registered with the control.
+     * <p>
+     * Without this, a reset re-places the views into the tree the previous arrangement left behind, and the framework
+     * composes the new asks against those leftovers. Measured on this box at a 1600x900 frame: centre, east and south
+     * asked on a fresh tree come out 1104x573, 468x573 and 1582x228 - the BorderLayout-like arrangement the regions
+     * promise - while the same three asks after the first three views were only closed produce three full-width rows
+     * (1582x401, 1582x270, 1582x98), because the new centre ask wrapped a fresh node around the leftover subtree at the
+     * top of the tree. That is the mechanism behind "the layout only works with tweaks in the order the UIs open".
+     * <p>
+     * {@code deploy} with an empty grid is the primitive: it replaces the station's tree. Deliberately not
+     * {@code CControl.removeStation} (which unregisters the dockables, so the next setVisible fails with "This CDockable
+     * does not know its CControl") and deliberately not an empty perspective (which leaves every view at 0x0).
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void clearRegions() {
+        workingArea.deploy(new CGrid(control));
     }
 
     public FDate getLastMouseClickTimeMillis() {

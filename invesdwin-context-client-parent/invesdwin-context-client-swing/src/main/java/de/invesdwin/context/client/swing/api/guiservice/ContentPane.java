@@ -107,6 +107,9 @@ public class ContentPane {
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reapplyRegions() {
+        //the skeleton first: the framework composes each new ask against the split nodes a previous arrangement left
+        //behind, and those leftovers are what turn a region ask into a full-width row (see ContentPaneView.clearRegions)
+        contentPaneView.clearRegions();
         final List<AView<?, ?>> views = new ArrayList<>(id_visibleView.values());
         views.sort((a, b) -> a.getDockableUniqueId().compareTo(b.getDockableUniqueId()));
         for (final AView<?, ?> view : views) {
@@ -120,6 +123,8 @@ public class ContentPane {
                 ((IReusingWorkingAreaLocation) location).setLocation(contentDockable,
                         contentPaneView.getWorkingArea());
             }
+            //clearRegions dropped the dockable from the station's tree, so showing it again is part of re-applying
+            contentDockable.setVisible(true);
         }
     }
     public void showMainFrame() {
