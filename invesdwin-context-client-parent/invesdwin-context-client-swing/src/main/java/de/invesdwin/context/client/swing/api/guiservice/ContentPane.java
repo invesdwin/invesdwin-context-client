@@ -149,8 +149,27 @@ public class ContentPane {
     }
 
     /**
-     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
+     * Drops every stand-in still open in the content area and answers how many went. Called by the restore path when a
+     * running session applies a layout: the file names slots for views that session may never open, and a placeholder
+     * that stays open blocks the pending-placeholder guard, so the arrangement the user just applied would never reach
+     * disk again. A start that has not seen its views yet keeps them - that is what the placeholder pass is for.
      */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public int removeOpenPlaceholders() {
+        int dropped = 0;
+        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
+            if (view instanceof PlaceholderView) {
+                removeView(view);
+                dropped++;
+            }
+        }
+        return dropped;
+    }
+
+/**
+     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public boolean hasOpenViews() {
         return !id_visibleView.isEmpty();
     }
@@ -159,6 +178,9 @@ public class ContentPane {
      * The ids of the open views that are only standing in for a view that has not arrived yet; A layout written while
      * these are open would record the skeleton instead of the arrangement the user has once everything loaded.
      */
+    //the map it reads is not thread-safe, and two writers now ask from their own threads (the periodic pass, the
+    //teardown hook), so the hop is the point - on the EDT this is a direct call
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public Set<String> getOpenPlaceholderIds() {
         final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
         for (final AView<?, ?> view : id_visibleView.values()) {

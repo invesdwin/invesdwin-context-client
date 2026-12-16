@@ -14,6 +14,7 @@ import de.invesdwin.context.client.swing.TestRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
+import de.invesdwin.context.client.swing.api.guiservice.NamedLayouts;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
@@ -24,6 +25,7 @@ import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.lang.Files;
+import de.invesdwin.util.time.date.millis.FDateMillis;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Inject;
 
@@ -212,10 +214,21 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         startFromAnEmptyStation();
         final File layoutFile = File.createTempFile("client-swing-first-session", ".xml");
         Assertions.assertThat(layoutFile.delete()).as("no layout file yet - the first-session case").isTrue();
+        //a session that died mid-teardown-write leaves the staged file; installing must clear it
+        final File staleStaging = new File(
+                layoutFile.getAbsolutePath() + PersistentLayoutManager.STAGING_SUFFIX);
+        Files.writeStringToFileIfDifferent(staleStaging, "<layout a previous session never published/>");
+        //the sweep leaves a fresh staged file alone (another instance may still be writing it), so an old leftover has
+        //to look old for this cell to test what it claims to test
+        Assertions.assertThat(Boolean.valueOf(
+                staleStaging.setLastModified(FDateMillis.nowMillis() - 120000L))).isTrue();
+        Assertions.assertThat(Boolean.valueOf(staleStaging.isFile())).as("the leftover is planted").isTrue();
         try {
             show("chart", WorkingAreaLocation.Center);
             show("orderDetails", WorkingAreaLocation.East);
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().installAutoSave(layoutFile));
+            Assertions.assertThat(Boolean.valueOf(staleStaging.exists()))
+                    .as("installing the auto-save also cleared the staged file a dead session left behind").isFalse();
             EventDispatchThreadUtil.invokeAndWait(() -> RichApplicationHookManager.INSTANCE.triggerHideMainFrameDone());
             Assertions.assertThat(layoutFile.exists())
                     .as("closing the frame saved the arrangement of a session that started without a file").isTrue();
@@ -224,6 +237,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     .isEqualTo(PersistentLayoutManager.LAYOUT_VERSION);
         } finally {
             layoutFile.delete();
+            staleStaging.delete();
         }
     }
 
@@ -448,8 +462,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             Assertions.assertThat(Integer.valueOf(PersistentLayoutManager.readVersionStamp(file)))
                     .as("and stamped with this build's region model")
                     .isEqualTo(Integer.valueOf(PersistentLayoutManager.LAYOUT_VERSION));
-            Assertions.assertThat(Boolean.valueOf(new File(file.getAbsolutePath() + ".teardown").exists()))
-                    .as("the staged file was published, not left lying next to the target").isFalse();
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
+                    .as("the staged file was published, not left lying next to the target").isZero();
         } finally {
             file.delete();
         }
@@ -474,10 +488,566 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             layoutManager().saveLayoutAtShutdown(file);
             Assertions.assertThat(Boolean.valueOf(file.exists()))
                     .as("the teardown save refused instead of saving a preview").isFalse();
-            Assertions.assertThat(Boolean.valueOf(new File(file.getAbsolutePath() + ".teardown").exists()))
-                    .as("and it left no staged file behind either").isFalse();
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
+                    .as("and it left no staged file behind either").isZero();
         } finally {
             file.delete();
+        }
+    }
+
+    /**
+     * The other half of the same defect: a session killed between the staged write and the atomic publish leaves
+     * <code>layout.xml.teardown</code> in the application directory, and nothing on the teardown path can say so -
+     * measured live 2026-12-16, a TERM'd demo logged its other house hooks but not one line from the layout seam,
+     * because the logging appenders close while hooks are still running. So the leftover is reported and cleared by the
+     * NEXT start, which is the only moment it is still observable.
+     */
+    @Test
+    public void aStagedLayoutLeftBehindByADeadSessionIsClearedOnTheNextInstall() throws Exception {
+        startFromAnEmptyStation();
+        final File layoutFile = File.createTempFile("client-swing-stale-staging", ".xml");
+        final File staging = new File(
+                layoutFile.getAbsolutePath() + PersistentLayoutManager.STAGING_SUFFIX);
+        //a published file of a previous session, plus the staged one that was never published
+        Files.writeStringToFileIfDifferent(layoutFile, "<published layout of the previous session/>");
+        Files.writeStringToFileIfDifferent(staging, "<layout a previous session never published/>");
+        Assertions.assertThat(Boolean.valueOf(
+                staging.setLastModified(FDateMillis.nowMillis() - 120000L))).isTrue();
+        try {
+            Assertions.assertThat(Boolean.valueOf(layoutManager().removeStaleStagedLayout(layoutFile)))
+                    .as("the never-published tree is found").isTrue();
+            Assertions.assertThat(Boolean.valueOf(staging.exists()))
+                    .as("and removed - a staged file is not a layout").isFalse();
+            Assertions.assertThat(Files.readFileToString(layoutFile))
+                    .as("while the published file next to it is left exactly as it was")
+                    .isEqualTo("<published layout of the previous session/>");
+            //staged names carry a per-attempt suffix in real use, so the sweep is a prefix rule and must find this one
+            final File sequenced = new File(
+                    layoutFile.getAbsolutePath() + PersistentLayoutManager.STAGING_SUFFIX + ".17.12345");
+            Files.writeStringToFileIfDifferent(sequenced, "<never published either/>");
+            Assertions.assertThat(Boolean.valueOf(
+                    sequenced.setLastModified(FDateMillis.nowMillis() - 120000L))).isTrue();
+            Assertions.assertThat(Boolean.valueOf(layoutManager().removeStaleStagedLayout(layoutFile)))
+                    .as("a per-attempt staged name is found too").isTrue();
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(layoutFile).length)
+                    .as("and cleared").isZero();
+            sequenced.delete();
+            Assertions.assertThat(Boolean.valueOf(layoutManager().removeStaleStagedLayout(layoutFile)))
+                    .as("a clean directory reports nothing").isFalse();
+        } finally {
+            staging.delete();
+            layoutFile.delete();
+        }
+    }
+
+
+    /**
+     * A named layout is a file of its own next to the automatic one, written by the same path - so every guard the
+     * default file has (version stamp, stand-in refusal, atomic publish) applies to it unchanged, and there is no
+     * second persistence route that could drift away from the first.
+     */
+    @Test
+    public void aNamedLayoutIsAFileOfItsOwnNextToTheDefaultOne() throws Exception {
+        final File named = NamedLayouts.getFile("Desk A");
+        Assertions.assertThat(named).as("a usable name maps to a file").isNotNull();
+        Assertions.assertThat(named.getParentFile().getAbsolutePath())
+                .as("inside the application's own storage directory")
+                .isEqualTo(NamedLayouts.getDirectory().getAbsolutePath());
+        Assertions.assertThat(named.getName()).as("with the named-layout shape").isEqualTo("Layout-Desk A.xml");
+        Assertions.assertThat(Boolean.valueOf(named.equals(PersistentLayoutManager.getLayoutFile())))
+                .as("and not the default file").isFalse();
+        Assertions.assertThat(Boolean.valueOf(NamedLayouts.isNamedLayoutFile(PersistentLayoutManager.getLayoutFile())))
+                .as("the default file is not counted as a named one").isFalse();
+    }
+
+    /** The name comes out of a text field and goes straight into a path, so a separator is refused, not rewritten. */
+    @Test
+    public void aNameThatCouldReachOutsideTheApplicationDirectoryIsRefused() throws Exception {
+        for (final String raw : java.util.List.of("", "   ", "..", "../evil", "a/b", "a\\b", ".", ".")) {
+            Assertions.assertThat(Boolean.valueOf(NamedLayouts.getFile(raw) == null))
+                    .as("[" + raw + "] is not usable as a layout name").isTrue();
+        }
+        Assertions.assertThat(NamedLayouts.toFileName("Night Shift")).as("a plain name survives untouched")
+                .isEqualTo("Night Shift");
+    }
+
+    @Test
+    public void theNamedListShowsOnlyNamedLayouts() throws Exception {
+        final File directory = NamedLayouts.getDirectory();
+        Assertions.assertThat(Boolean.valueOf(directory.isDirectory() || directory.mkdirs()))
+                .as("the application directory is there").isTrue();
+        final File first = NamedLayouts.getFile("Zeta One");
+        final File second = NamedLayouts.getFile("Alpha Two");
+        final File foreign = new File(directory, "notes.txt");
+        final File staged = new File(second.getAbsolutePath() + PersistentLayoutManager.STAGING_SUFFIX);
+        //a real leftover carries the per-attempt suffix; it must be invisible to the list too
+        final File stagedSequenced = new File(
+                second.getAbsolutePath() + PersistentLayoutManager.STAGING_SUFFIX + ".3.77777");
+        try {
+            Files.writeStringToFile(first, "<published/>");
+            Files.writeStringToFile(second, "<published/>");
+            Files.writeStringToFile(foreign, "<not a layout/>");
+            Files.writeStringToFile(staged, "<never published/>");
+            Files.writeStringToFile(stagedSequenced, "<never published either/>");
+            final java.util.List<String> names = NamedLayouts.listNames();
+            Assertions.assertThat(names).as("both planted names").contains("Alpha Two", "Zeta One");
+            Assertions.assertThat(Boolean.valueOf(names.contains("notes")))
+                    .as("a foreign file in the same directory is not listed").isFalse();
+            Assertions.assertThat(Integer.valueOf(names.indexOf("Alpha Two")))
+                    .as("and the list is sorted").isLessThan(Integer.valueOf(names.indexOf("Zeta One")));
+            for (final String listed : names) {
+                Assertions.assertThat(Boolean.valueOf(listed.contains(PersistentLayoutManager.STAGING_SUFFIX)))
+                        .as("no staged sibling is listed as a layout - found [" + listed + "]").isFalse();
+            }
+        } finally {
+            first.delete();
+            second.delete();
+            foreign.delete();
+            staged.delete();
+            stagedSequenced.delete();
+        }
+    }
+
+    /**
+     * A staged file can outlive the name it was staged for (the layout was deleted, or the name normalised to a
+     * different spelling), so the sweep is by directory, not by guessing targets. Two halves: an old orphan goes, a
+     * fresh one stays because another instance of the application may still be writing it.
+     */
+    @Test
+    public void anOrphanStagedLayoutIsSweptWhileAFreshOneIsLeftAlone() throws Exception {
+        startFromAnEmptyStation();
+        final File directory = NamedLayouts.getDirectory();
+        Assertions.assertThat(Boolean.valueOf(directory.isDirectory() || directory.mkdirs()))
+                .as("the application directory is there").isTrue();
+        final File orphan = new File(directory,
+                "Layout-No Longer Here.xml" + PersistentLayoutManager.STAGING_SUFFIX + ".5.12345");
+        final File fresh = new File(directory,
+                "Layout-Writing Now.xml" + PersistentLayoutManager.STAGING_SUFFIX + ".6.12345");
+        try {
+            Files.writeStringToFile(orphan, "<never published/>");
+            Files.writeStringToFile(fresh, "<being written by a sibling instance/>");
+            //older than the grace window: nobody can still be holding it open for a publish
+            Assertions.assertThat(Boolean.valueOf(
+                    orphan.setLastModified(FDateMillis.nowMillis() - 120000L))).isTrue();
+            layoutManager().removeStaleStagedLayout(PersistentLayoutManager.getLayoutFile());
+            Assertions.assertThat(Boolean.valueOf(orphan.exists()))
+                    .as("the orphan staged file is gone").isFalse();
+            Assertions.assertThat(Boolean.valueOf(fresh.exists()))
+                    .as("the fresh one is left for the instance that made it").isTrue();
+        } finally {
+            orphan.delete();
+            fresh.delete();
+        }
+    }
+
+    /**
+     * Two spellings can map to one layout file: the house normaliser rewrites {@code :} (and eight others) to letters,
+     * and a case-insensitive checkout folds "Desk A" onto "desk a". Neither may silently rewrite the entry the user
+     * did not name.
+     */
+    @Test
+    public void aNameThatAliasesOntoAnExistingLayoutIsRefused() throws Exception {
+        //an entry whose file label is what the normaliser produces from "a:b" (':' -> 'c')
+        final String first = "acb";
+        final File firstFile = NamedLayouts.getFile(first);
+        try {
+            Files.writeStringToFile(firstFile, "<published/>");
+            Assertions.assertThat(NamedLayouts.findCollidingName("a:b"))
+                    .as("a name the normaliser rewrites onto an existing file collides").isEqualTo(first);
+            Assertions.assertThat(NamedLayouts.findCollidingName("ACB"))
+                    .as("and so does one that differs only in case (a Windows checkout makes it the same file)")
+                    .isEqualTo(first);
+            //the same spelling is the intended overwrite, not a collision
+            Assertions.assertThat(NamedLayouts.findCollidingName(first)).as("the entry itself is not a collision")
+                    .isNull();
+            final boolean[] saved = new boolean[1];
+            EventDispatchThreadUtil.invokeAndWait(
+                    () -> saved[0] = layoutManager().saveNamedLayout("a:b", false));
+            Assertions.assertThat(Boolean.valueOf(saved[0])).as("the save refused the alias").isFalse();
+            Assertions.assertThat(Files.readFileToString(firstFile))
+                    .as("and the existing entry is untouched").isEqualTo("<published/>");
+        } finally {
+            firstFile.delete();
+            NamedLayouts.getFile("a:b").delete();
+            NamedLayouts.getFile("ACB").delete();
+        }
+    }
+
+    /** Save under a name, wipe the station, apply it: the recorded regions come back, exactly as for the default file. */
+    @Test
+    public void aNamedLayoutRoundTripsThroughSaveAndApply() throws Exception {
+        startFromAnEmptyStation();
+        final TestModelView chart = show("chart", WorkingAreaLocation.Center);
+        final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
+        final Map<String, String> saved = DockingTestMeasurements.sizesOf(chart, orderDetails);
+        final String name = "Round Trip Cell";
+        final File target = NamedLayouts.getFile(name);
+        final boolean[] published = new boolean[1];
+        final boolean[] applied = new boolean[1];
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> published[0] = layoutManager().saveNamedLayout(name, false));
+            Assertions.assertThat(Boolean.valueOf(published[0])).as("the named save published").isTrue();
+            Assertions.assertThat(Boolean.valueOf(target.isFile())).as("the named file is on disk").isTrue();
+            Assertions.assertThat(PersistentLayoutManager.readVersionStamp(target))
+                    .as("stamped with this build's version like the default file")
+                    .isEqualTo(PersistentLayoutManager.LAYOUT_VERSION);
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
+            EventDispatchThreadUtil.invokeAndWait(() -> applied[0] = layoutManager().applyNamedLayout(name, false));
+            Assertions.assertThat(Boolean.valueOf(applied[0])).as("the named layout was applied").isTrue();
+            final TestModelView chartAgain = show("chart", WorkingAreaLocation.Center);
+            final TestModelView orderDetailsAgain = show("orderDetails", WorkingAreaLocation.East);
+            final Map<String, String> restored = DockingTestMeasurements.sizesOf(chartAgain, orderDetailsAgain);
+            for (final String id : saved.keySet()) {
+                Assertions.assertThat(areaOf(restored.get(id)))
+                        .as("[" + id + "] back in the region the named file recorded; saved"
+                                + DockingTestMeasurements.describe(saved) + " restored"
+                                + DockingTestMeasurements.describe(restored))
+                        .isCloseTo(areaOf(saved.get(id)), org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+            }
+            Assertions.assertThat(layoutManager().getCurrentNamedLayout())
+                    .as("the applied layout is marked current for the submenu").isEqualTo(name);
+        } finally {
+            target.delete();
+        }
+    }
+
+    @Test
+    public void aNamedLayoutIsDeletedAndGoneFromTheList() throws Exception {
+        final String name = "Delete Me Cell";
+        final File target = NamedLayouts.getFile(name);
+        try {
+            Files.writeStringToFile(target, "<published/>");
+            Assertions.assertThat(NamedLayouts.listNames()).as("planted").contains(name);
+            Assertions.assertThat(Boolean.valueOf(layoutManager().deleteNamedLayout(name)))
+                    .as("the verb reports the effect, not the attempt").isTrue();
+            Assertions.assertThat(Boolean.valueOf(target.exists())).as("the file is gone").isFalse();
+            Assertions.assertThat(NamedLayouts.listNames()).as("and so is the entry").doesNotContain(name);
+            Assertions.assertThat(Boolean.valueOf(layoutManager().deleteNamedLayout(name)))
+                    .as("deleting what is not there says so").isFalse();
+        } finally {
+            target.delete();
+        }
+    }
+
+    /** The submenu is built at popup time, so what it shows is what the directory holds at that moment. */
+    @Test
+    public void theLayoutsSubmenuShowsTheSaveRowTheNamedEntriesAndTheReset() throws Exception {
+        final String name = "Menu Cell";
+        final File target = NamedLayouts.getFile(name);
+        try {
+            Files.writeStringToFile(target, "<published/>");
+            final javax.swing.JMenu[] holder = new javax.swing.JMenu[1];
+            EventDispatchThreadUtil.invokeAndWait(() -> holder[0] = layoutManager().newLayoutsMenu());
+            final javax.swing.JMenu menu = holder[0];
+            final java.util.List<String> titles = new java.util.ArrayList<>();
+            for (final java.awt.Component component : menu.getMenuComponents()) {
+                if (component instanceof javax.swing.JMenuItem) {
+                    titles.add(((javax.swing.JMenuItem) component).getText());
+                }
+            }
+            Assertions.assertThat(titles).as("save row, the named entry, the reset entry")
+                    .contains("Save Current As...", name, "Reset Layout");
+            Assertions.assertThat(Boolean.valueOf(titles.contains("No Layouts")))
+                    .as("and no invented placeholder row when there are entries").isFalse();
+        } finally {
+            target.delete();
+        }
+    }
+
+    /**
+     * The one-writer rule: every save of one file runs on the EDT, which is what keeps two writers from sharing a
+     * staging path. Pinned by the thread that actually wrote, because a pass moved back onto the pool thread would
+     * otherwise survive the whole suite.
+     */
+    @Test
+    public void theQueuedAutosaveWritesOnTheEventThread() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final File file = File.createTempFile("client-swing-autosave-thread", ".xml");
+        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
+        try {
+            //the tick is what the schedule calls - exercising queueAutosavePass directly would let a tick that writes
+            //on the pool thread survive the suite
+            layoutManager().autosaveTick(file);
+            final long deadline = FDateMillis.nowMillis() + 5000;
+            while (!file.isFile() && FDateMillis.nowMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            Assertions.assertThat(Boolean.valueOf(file.isFile()))
+                    .as("the queued pass reached the file").isTrue();
+            Assertions.assertThat(layoutManager().getLastWriteThreadName())
+                    .as("and did it on the EDT, not on the timer thread")
+                    .startsWith("AWT-EventQueue");
+        } finally {
+            file.delete();
+        }
+    }
+
+    /** The guard inside saveLayout itself, not only the one the named verb adds for the user's sake. */
+    @Test
+    public void theSharedWriterRefusesWhileAStandInStillHoldsASlot() throws Exception {
+        startFromAnEmptyStation();
+        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
+                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("pending:chart", WorkingAreaLocation.Center);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final File file = File.createTempFile("client-swing-shared-writer-pending", ".xml");
+        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(
+                    () -> layoutManager().saveLayoutAtomically(file, "the shared writer"));
+            Assertions.assertThat(Boolean.valueOf(file.isFile())).as("it refused").isFalse();
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
+                    .as("and left nothing staged").isZero();
+        } finally {
+            file.delete();
+        }
+    }
+
+    /** Deleting the layout that is marked current has to clear the mark, not leave the menu lying. */
+    @Test
+    public void deletingTheCurrentNamedLayoutClearsTheMark() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final String name = "Current Mark Cell";
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveNamedLayout(name, false));
+            Assertions.assertThat(layoutManager().getCurrentNamedLayout()).as("saving marks it current").isEqualTo(name);
+            Assertions.assertThat(Boolean.valueOf(layoutManager().deleteNamedLayout(name)))
+                    .as("the delete reports the effect").isTrue();
+            Assertions.assertThat(layoutManager().getCurrentNamedLayout())
+                    .as("and the mark goes with it").isNull();
+        } finally {
+            NamedLayouts.getFile(name).delete();
+        }
+    }
+
+    /** The pending-placeholder guard is shared with the automatic saves; what an explicit verb adds is the answer. */
+    @Test
+    public void aNamedSaveIsRefusedWhileAStandInStillHoldsASlot() throws Exception {
+        startFromAnEmptyStation();
+        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
+                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("pending:chart", WorkingAreaLocation.Center);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final String name = "Refused Cell";
+        final File target = NamedLayouts.getFile(name);
+        final boolean[] saved = new boolean[1];
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> saved[0] = layoutManager().saveNamedLayout(name, false));
+            Assertions.assertThat(Boolean.valueOf(saved[0])).as("the guard refuses an explicit save too").isFalse();
+            Assertions.assertThat(Boolean.valueOf(target.exists())).as("and writes no named file").isFalse();
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(target).length)
+                    .as("leaving no staged sibling either").isZero();
+        } finally {
+            target.delete();
+        }
+    }
+
+
+    /** The notify seam the fill pass hangs on: an applied layout calls it, a refused file does not. */
+    @Test
+    public void applyingALayoutNotifiesThePassThatFillsItsSlots() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final File file = File.createTempFile("client-swing-apply-notify", ".xml");
+        final int[] calls = new int[1];
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(file));
+            layoutManager().addLayoutAppliedListener(() -> calls[0]++);
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            Assertions.assertThat(Integer.valueOf(calls[0])).as("an applied layout asks its fill pass").isEqualTo(1);
+            final File foreign = File.createTempFile("client-swing-apply-notify-foreign", ".xml");
+            try {
+                Files.writeStringToFile(foreign, "<?xml version='1.0'?>\n<root>\n"
+                        + "\t<invesdwinLayoutVersion version=\"999\"/>\n</root>\n");
+                Assertions.assertThat(PersistentLayoutManager.readVersionStamp(foreign))
+                        .as("the foreign stamp is readable").isEqualTo(999);
+                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(foreign));
+                Assertions.assertThat(Integer.valueOf(calls[0]))
+                        .as("a refused file does not - the pass would only fight the layout still on screen")
+                        .isEqualTo(1);
+            } finally {
+                foreign.delete();
+            }
+        } finally {
+            file.delete();
+        }
+    }
+
+    /**
+     * The apply pass must not run on the caller's thread. The listeners it calls take a strategy listener's monitor,
+     * and a strategy thread can be holding that monitor while it waits for the EDT inside the annotated
+     * {@code ContentPane.showView} - called inline from the EDT, that is a cycle with no timeout on either side
+     * (found by review 2026-12-16 at the lines: {@code AViewStrategyListener.onTickTimeFinished} is synchronized).
+     * Pinned by the thread the listener actually ran on.
+     */
+    @Test
+    public void theApplyPassRunsOffTheEventThread() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final File file = File.createTempFile("client-swing-apply-thread", ".xml");
+        final String[] ranOn = new String[1];
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(file));
+            layoutManager().addLayoutAppliedListener(() -> ranOn[0] = Thread.currentThread().getName());
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            final long deadline = FDateMillis.nowMillis() + 5000;
+            while (ranOn[0] == null && FDateMillis.nowMillis() < deadline) {
+                Thread.sleep(50);
+            }
+            Assertions.assertThat(ranOn[0]).as("the registered pass ran").isNotNull();
+            Assertions.assertThat(Boolean.valueOf(ranOn[0].startsWith("AWT-EventQueue")))
+                    .as("and not on the EDT: the EDT must never wait on a strategy thread's monitor [" + ranOn[0] + "]")
+                    .isFalse();
+        } finally {
+            file.delete();
+        }
+    }
+
+    /**
+     * A named layout applied over a session whose views are already open must not tear those views out and leave a
+     * preview in their place. The restore pre-creates a stand-in per recorded id, and the content area recognises the
+     * collision with a live view of the same id and keeps the live one. Pinned by geometry and by the absence of open
+     * stand-ins, because "a tab with the same title" would also be true of a preview.
+     */
+    @Test
+    public void applyingALayoutOverAnOpenSessionKeepsTheViewsThatAreOpen() throws Exception {
+        startFromAnEmptyStation();
+        final TestModelView chart = show("chart", WorkingAreaLocation.Center);
+        final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
+        final Map<String, String> before = DockingTestMeasurements.sizesOf(chart, orderDetails);
+        Assertions.assertThat(before).as("two views open before the apply").hasSize(2);
+        final String name = "Over An Open Session Cell";
+        final File target = NamedLayouts.getFile(name);
+        final boolean[] applied = new boolean[1];
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveNamedLayout(name, false));
+            EventDispatchThreadUtil.invokeAndWait(() -> applied[0] = layoutManager().applyNamedLayout(name, false));
+            Assertions.assertThat(Boolean.valueOf(applied[0])).as("the apply went through").isTrue();
+            final Map<String, String> after = DockingTestMeasurements.sizesOf(chart, orderDetails);
+            Assertions.assertThat(after).as("the same two views in the same places; before"
+                    + DockingTestMeasurements.describe(before) + " after" + DockingTestMeasurements.describe(after))
+                    .isEqualTo(before);
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("no stand-in left standing over a live view").isEmpty();
+        } finally {
+            target.delete();
+        }
+    }
+
+
+    /**
+     * The same file, two moments: at a start the slots the file names stay as previews until their views arrive - that
+     * is what the placeholder pass exists for - and in a running session a slot nothing fills is dropped, because an
+     * open stand-in keeps the pending-placeholder guard from ever letting the session save again. Pinned as a pair: the
+     * difference between the two is the whole policy.
+     */
+    @Test
+    public void aStartKeepsTheSlotsAFilledSessionWouldDrop() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        show("positionManager", WorkingAreaLocation.South);
+        final File file = File.createTempFile("client-swing-running-vs-start", ".xml");
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(file));
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
+
+            //first: the start case, nothing open when the file is applied
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("a start keeps the slots the file named until their views arrive").isNotEmpty();
+
+            //then: the running-session case, one view already on screen when the same file is applied again
+            show("chart", WorkingAreaLocation.Center);
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("the chart took its slot back, the other is still a preview").isNotEmpty();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("and the slot nothing filled is dropped, so this session can save again").isEmpty();
+        } finally {
+            file.delete();
+        }
+    }
+
+
+    /**
+     * The guarantee for a session that is killed: the arrangement is already on disk, at most an interval old. Pinned at
+     * the pass itself (the timer is the same call), including that a second pass REPLACES the first file rather than
+     * leaving the older arrangement standing.
+     */
+    @Test
+    public void theAutosavePassRewritesWhatIsOnScreen() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final File file = File.createTempFile("client-swing-autosave", ".xml");
+        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
+        try {
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(Boolean.valueOf(file.isFile())).as("a pass writes the file").isTrue();
+            Assertions.assertThat(PersistentLayoutManager.readVersionStamp(file))
+                    .as("with this build's stamp").isEqualTo(PersistentLayoutManager.LAYOUT_VERSION);
+            final String first = Files.readFileToString(file);
+            Assertions.assertThat(first).as("the chart is in it").contains("dock.single.chart");
+            show("orderDetails", WorkingAreaLocation.East);
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(Files.readFileToString(file))
+                    .as("the next pass replaces it with the newer arrangement")
+                    .contains("dock.single.orderDetails").isNotEqualTo(first);
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
+                    .as("and leaves no staged sibling").isZero();
+        } finally {
+            file.delete();
+        }
+    }
+
+    /** The shared guard applies to the timer too: a start that has not seen its views must not overwrite the file. */
+    @Test
+    public void theAutosavePassRefusesWhileAStandInStillHoldsASlot() throws Exception {
+        startFromAnEmptyStation();
+        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
+                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("pending:chart", WorkingAreaLocation.Center);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final File file = File.createTempFile("client-swing-autosave-pending", ".xml");
+        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
+        try {
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(Boolean.valueOf(file.isFile()))
+                    .as("the pass refused instead of saving a preview").isFalse();
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
+                    .as("and left nothing staged").isZero();
+        } finally {
+            file.delete();
+        }
+    }
+
+    /**
+     * The house law for a periodic task: its body must contain itself, because one throw cancels the schedule for good
+     * and the default handler does not report the death. Pinned as a no-throw claim on a target that cannot be
+     * written - the pass reports the failure, it does not propagate it.
+     */
+    @Test
+    public void theAutosavePassCannotCancelItselfWithAThrow() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        //a target that fails outside saveLayout's own try/catch: getStagingFile(null) is a NullPointerException that
+        //would propagate and cancel the schedule for good if the pass did not contain itself
+        try {
+            layoutManager().runAutosavePass(null);
+            Assertions.assertThat(Boolean.valueOf(true))
+                    .as("the pass returned instead of throwing, which is what would cancel the schedule").isTrue();
+        } catch (final Throwable t2) {
+            Assertions.fail("the periodic body must contain itself, but it propagated " + t2);
+        }
+        final File blocker = File.createTempFile("client-swing-autosave-blocker", ".dir");
+        final File unwritable = new File(blocker.getAbsolutePath() + "/nested/layout.xml");
+        try {
+            layoutManager().runAutosavePass(unwritable);
+            Assertions.assertThat(Boolean.valueOf(unwritable.isFile()))
+                    .as("nothing was written through a parent that is a file").isFalse();
+        } finally {
+            blocker.delete();
         }
     }
 

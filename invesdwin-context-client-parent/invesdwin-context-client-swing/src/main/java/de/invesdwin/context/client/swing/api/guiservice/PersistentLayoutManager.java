@@ -1,15 +1,26 @@
 package de.invesdwin.context.client.swing.api.guiservice;
 
+import java.awt.Component;
+import java.awt.Frame;
+import java.awt.KeyboardFocusManager;
+import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
+import javax.swing.JMenu;
 import javax.swing.JMenuItem;
 import javax.xml.transform.stream.StreamResult;
 
@@ -17,6 +28,8 @@ import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.Node;
 import org.w3c.dom.NodeList;
+
+import com.google.common.util.concurrent.ListenableScheduledFuture;
 
 import bibliothek.gui.dock.common.MissingCDockableStrategy;
 import bibliothek.util.Path;
@@ -30,12 +43,15 @@ import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
+import de.invesdwin.util.concurrent.Executors;
+import de.invesdwin.util.concurrent.WrappedScheduledExecutorService;
 import de.invesdwin.util.lang.Files;
 import de.invesdwin.util.shutdown.IShutdownHook;
 import de.invesdwin.util.shutdown.ShutdownHookManager;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import de.invesdwin.util.time.date.FTimeUnit;
 import de.invesdwin.util.time.duration.Duration;
+import de.invesdwin.util.time.date.millis.FDateMillis;
 import de.invesdwin.util.swing.Dialogs;
 import de.invesdwin.util.lang.string.Strings;
 import jakarta.inject.Inject;
@@ -68,6 +84,19 @@ public class PersistentLayoutManager {
      */
     public static final int LAYOUT_VERSION = 2;
 
+    /** The name any atomic publish stages under: the target file plus this, moved into place once complete. */
+    public static final String STAGING_SUFFIX = ".staging";
+
+    /**
+     * How often the arrangement is written without anyone asking. Measured 2026-12-16 with a two-arm child-JVM probe
+     * against the house ShutdownHookManager: every hook does start at SIGTERM, and a daemon writer one spawns does
+     * finish - but a hook that ENDS the process about a second into the teardown (which is what the live demo's
+     * teardown does) kills that writer mid-write, and the file never lands. A save bound to teardown is therefore not
+     * a guarantee, so the guarantee is this pass and the teardown hook stays an extra on top of it. The cost is one
+     * small write per interval; the gain is that a killed session is at most this old.
+     */
+    public static final Duration AUTOSAVE_INTERVAL = new Duration(2, FTimeUnit.MINUTES);
+
     /**
      * How long a JVM teardown may wait for the layout write before it gives up. Bounded because the alternative is a
      * shutdown that never finishes; measured 2026-12-16 on this box with a standalone probe (a SIGTERM'd Swing JVM):
@@ -75,6 +104,14 @@ public class PersistentLayoutManager {
      * and an invokeLater was executed too - so the bound is insurance for the wedged case, not the normal one.
      */
     private static final Duration SHUTDOWN_SAVE_TIMEOUT = new Duration(3, FTimeUnit.SECONDS);
+
+    private static final AtomicInteger STAGING_SEQUENCE = new AtomicInteger();
+
+    /** Younger than this, a staged file may belong to another instance that is still writing it. */
+    private static final Duration STALE_STAGING_GRACE = new Duration(90, FTimeUnit.SECONDS);
+
+    private static final WrappedScheduledExecutorService AUTOSAVE_EXECUTOR = Executors.newScheduledThreadPool(
+            "LayoutAutosave", 1);
 
     private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
     private static final String VERSION_ATTRIBUTE_NAME = "version";
@@ -94,6 +131,51 @@ public class PersistentLayoutManager {
 
     private boolean autoSaveInstalled;
 
+    @GuardedBy("this")
+    private ListenableScheduledFuture<?> autosaveFuture;
+
+    /** Whether an autosave pass is already on its way to the EDT. */
+    private final AtomicBoolean autosavePassQueued = new AtomicBoolean();
+
+    /** The thread of the most recent publish attempt - the fact the cells read to pin the one-writer rule. */
+    private volatile String lastWriteThreadName;
+
+    /**
+     * Notified after a layout has been applied to the running session - at startup or from a named apply alike. The
+     * library cannot know which views an application is able to open, and an application whose view listeners have
+     * already registered gets no second ask from anywhere else: their open is parked behind the first bar or tick, and
+     * a restore produces neither. So the pass that fills previewed spaces is invited here.
+     */
+    private final List<Runnable> layoutAppliedListeners = new ArrayList<>();
+
+    /** The layout this session last saved or applied under a name; the submenu marks it. */
+    private volatile String currentNamedLayout;
+
+    public String getLastWriteThreadName() {
+        return lastWriteThreadName;
+    }
+
+    /**
+     * A dialog with no parent is centred on the SCREEN, which on a trading desktop means wherever the vendor's own
+     * window happens to be: measured live 2026-12-16, the refusal of a named save was not visible at all because the
+     * broker's window covered the centre. Parent to the window the user is looking at, fall back to a visible frame,
+     * and only then to no parent - dropping the message is worse than placing it badly.
+     */
+    /** Shared by every layout dialog: a parent-less one is centred on the screen, not on the application. */
+    public static Component dialogParent() {
+        final Window focused = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusedWindow();
+        if (focused != null && focused.isShowing()) {
+            return focused;
+        }
+        for (final Frame frame : Frame.getFrames()) {
+            if (frame.isShowing()) {
+                return frame;
+            }
+        }
+        return null;
+    }
+
+
 
     /**
      * Puts one placeholder into each region whose view has not arrived yet, and keeps those slots alive. This is the
@@ -141,7 +223,7 @@ public class PersistentLayoutManager {
                 pendingViews.keySet());
     }
 
-    public void saveLayout(final File layoutFile) {
+    public boolean saveLayout(final File layoutFile) {
         //was "//not yet": the arrangement could only ever be saved by hand with Ctrl+S, which is why restoring it was
         //the only way the app ever got the layout its users wanted
         final Set<String> pending = contentPane.getOpenPlaceholderIds();
@@ -150,16 +232,34 @@ public class PersistentLayoutManager {
             //placeholders are still open; persisting that skeleton would replace the user's layout with placeholders
             LOG.info("Not writing layout [%s]: [%s] views are still pending - [%s].", layoutFile.getAbsolutePath(),
                     pending.size(), pending);
-            return;
+            return false;
         }
         try {
             Files.forceMkdir(layoutFile.getParentFile());
-            contentPaneView.getControl().writeXML(layoutFile);
+            //The docking tree belongs to the EDT, and the periodic pass reaches a save from a pool thread, so the
+            //framework call hops instead of assuming the caller's thread. On the EDT this is a direct call.
+            final IOException[] writeError = new IOException[1];
+            EventDispatchThreadUtil.invokeAndWait(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        contentPaneView.getControl().writeXML(layoutFile);
+                    } catch (final IOException e) {
+                        //carried back so this method's own catch still sees the framework's exception type
+                        writeError[0] = e;
+                    }
+                }
+            });
+            if (writeError[0] != null) {
+                throw writeError[0];
+            }
             writeVersionStamp(layoutFile);
             LOG.info("Layout written to [%s], [%s] bytes, version [%s].", layoutFile.getAbsolutePath(),
                     layoutFile.length(), LAYOUT_VERSION);
+            return true;
         } catch (final Exception e) {
             Err.process(e);
+            return false;
         }
     }
 
@@ -173,10 +273,13 @@ public class PersistentLayoutManager {
             return;
         }
         autoSaveInstalled = true;
+        removeStaleStagedLayout(layoutFile);
         RichApplicationHookManager.register(new RichApplicationHookSupport() {
             @Override
             public void hideMainFrameDone() {
-                saveLayout(layoutFile);
+                //staged and moved like every other writer, so a JVM that dies mid-write cannot leave the user's file
+                //missing or half written
+                saveLayoutAtomically(layoutFile, "the exit hook");
             }
         });
         //A terminated session used to lose the arrangement: hideMainFrameDone is reached by File->Exit only, and a
@@ -190,7 +293,9 @@ public class PersistentLayoutManager {
                 saveLayoutAtShutdown(layoutFile);
             }
         });
-        LOG.info("Layout auto-save installed for [%s] - on exit and on JVM teardown.", layoutFile.getAbsolutePath());
+        scheduleAutosave(layoutFile);
+        LOG.info("Layout auto-save installed for [%s] - on exit, on JVM teardown, and every [%s].",
+                layoutFile.getAbsolutePath(), AUTOSAVE_INTERVAL);
     }
 
     /**
@@ -199,13 +304,36 @@ public class PersistentLayoutManager {
      * writes within the bound); whether the hook really runs at JVM exit is witnessed by a live run, not by a cell.
      */
     public void saveLayoutAtShutdown(final File layoutFile) {
+        //Teardown logging is best effort (log4j2 may close its appenders while hooks are still running), but the house
+        //log is still the only place that can separate "the hook never ran" from "the hook ran and refused", so the
+        //attempt is announced up front; the layout file itself is the real witness.
+        LOG.info("Layout teardown save requested for [%s].", layoutFile.getAbsolutePath());
         //Deliberately no "skip if nothing changed" guard: the only cheap detector is the view
         //census, and a divider drag - the edit a user makes most often - changes nothing in it, so such a
         //guard would silently drop the very arrangement the teardown save exists to keep. Re-writing a file
         //that is already correct costs one write, and the stand-in records it re-emits stay inert, because
         //restore refuses them by the placeholder-prefix rule.
         if (!EventDispatchThreadUtil.isEventDispatchThread()) {
-            final Thread writer = new Thread(() -> saveLayoutAtomically(layoutFile), "layout-shutdown-save");
+            //the whole publish, not just the framework call: the staging write, the stamp and the rename belong on the
+            //EDT like every other writer's. Measured (a SIGTERM'd Swing JVM): inside a shutdown hook the EDT is still
+            //alive and pumping, so the hop answers; the join below is what keeps a wedged EDT from hanging shutdown.
+            final Thread writer = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        EventDispatchThreadUtil.invokeAndWait(new Runnable() {
+                            @Override
+                            public void run() {
+                                publishLayoutAtomically(layoutFile, "the teardown save");
+                            }
+                        });
+                    } catch (final InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        LOG.info("The teardown layout save was interrupted before it reached the EDT - keeping the"
+                                + " layout file as it is.");
+                    }
+                }
+            }, "layout-shutdown-save");
             writer.setDaemon(true);
             writer.start();
             try {
@@ -218,37 +346,189 @@ public class PersistentLayoutManager {
                         SHUTDOWN_SAVE_TIMEOUT);
             }
         } else {
-            saveLayoutAtomically(layoutFile);
+            publishLayoutAtomically(layoutFile, "the teardown save");
         }
     }
 
     /**
-     * The teardown variant of the writer: it stages beside the target and publishes with the house atomic rename.
-     * Reason, measured by the teardown pass rather than assumed: at JVM exit several hooks run CONCURRENTLY and in
-     * unspecified order - Spring's own context close, the temp-directory cleaner, every IShutdownHook bean
-     * (ShutdownHookManager gives each hook its own Thread and hands it to Runtime.addShutdownHook separately, and the
-     * JDK starts them all before joining any). The framework's writeXML lands directly on the target name, so a JVM
-     * that ends mid-write costs the user their layout file entirely, which is worse than one stale arrangement.
+     * A session that dies between the staged write and the atomic publish leaves the staging file in the application
+     * directory, and the teardown path cannot report it - at that point the logging appenders may already be closed
+     * (measured live 2026-12-16: a TERM'd demo logged its house-hook work but nothing at all from this seam). So the
+     * NEXT start reports it and clears it: a never-published layout tree is not a layout, and a restore can never see
+     * it. Public for the cells, like the teardown seam itself, so it can be reached without installing the hooks again.
      */
-    private void saveLayoutAtomically(final File layoutFile) {
-        final File staging = new File(layoutFile.getParentFile(), layoutFile.getName() + ".teardown");
-        saveLayout(staging);
-        if (!staging.isFile() || staging.length() == 0) {
-            //the pending-placeholder guard refused, or the write itself failed; either way the previous file stands
-            return;
+    public boolean removeStaleStagedLayout(final File layoutFile) {
+        //by directory, not by guessing targets: a staged file whose published twin was later deleted, or whose name
+        //normalised to a different spelling than the one asked for, belongs to no target this method can derive, and it
+        //would sit in the configuration directory forever. The staged name carries the writing process's id, so a file
+        //another instance may still be writing is left alone while it is fresh.
+        final File directory = layoutFile.getParentFile();
+        if (directory == null) {
+            return false;
         }
+        final File[] stale = directory.listFiles((dir, name) -> name.contains(STAGING_SUFFIX));
+        if (stale == null || stale.length == 0) {
+            return false;
+        }
+        final long now = FDateMillis.nowMillis();
+        boolean removed = false;
+        for (final File staleStaging : stale) {
+            if (now - staleStaging.lastModified() < STALE_STAGING_GRACE.millisValue()) {
+                LOG.info("Leaving the staged layout [%s] alone - it is younger than [%s], so another instance of this"
+                        + " application may still be writing it.", staleStaging.getAbsolutePath(),
+                        STALE_STAGING_GRACE);
+                continue;
+            }
+            LOG.warn("A previous session left a staged layout at [%s] ([%s] bytes) that was never published - removing it.",
+                    staleStaging.getAbsolutePath(), staleStaging.length());
+            Files.deleteQuietly(staleStaging);
+            //the contract is the state afterwards, not the attempt (same rule NamedLayouts.delete publishes)
+            removed |= !staleStaging.exists();
+        }
+        return removed;
+    }
+
+    /**
+     * The staged files of one target. A census seam for the cells (the install sweep works by directory, because a
+     * staged file can outlive the target it was staged for); nothing in the writer path calls it.
+     */
+    public static File[] stagedFilesOf(final File layoutFile) {
+        final File directory = layoutFile.getParentFile();
+        if (directory == null) {
+            return new File[0];
+        }
+        final File[] found = directory.listFiles(
+                (dir, name) -> name.startsWith(layoutFile.getName() + STAGING_SUFFIX));
+        return found != null ? found : new File[0];
+    }
+
+    /**
+     * Staged beside the target, but never at the same name twice: the guard read, the framework write, the version
+     * stamp and the rename are not one atomic unit across threads, so two writers of one target sharing a staging path
+     * can truncate each other's file and publish half a document. The name carries a sequence and the process id, and
+     * the sweep above matches by substring so a leftover of any attempt is still found.
+     */
+    private static File getStagingFile(final File layoutFile) {
+        return new File(layoutFile.getParentFile(), layoutFile.getName() + STAGING_SUFFIX + "."
+                + STAGING_SEQUENCE.incrementAndGet() + "." + ProcessHandle.current().pid());
+    }
+
+    /**
+     * Write beside the target, publish with the house atomic rename. Reason, measured by the teardown pass rather than
+     * assumed: at JVM exit several hooks run CONCURRENTLY and in unspecified order - Spring's own context close, the
+     * temp-directory cleaner, every IShutdownHook bean (ShutdownHookManager gives each hook its own Thread and hands it
+     * to Runtime.addShutdownHook separately, and the JDK starts them all before joining any). The framework's writeXML
+     * lands directly on the target name, so a JVM that ends mid-write costs the user their layout file entirely, which
+     * is worse than one stale arrangement. The same shape protects an explicit named save: the user applies that file
+     * days later, and a half-written document is then a torn-down UI with nothing to put back.
+     *
+     * @return whether the target now holds a complete document
+     */
+    /**
+     * The one writer shape, public because every route into a save has to take it: exit hook, Ctrl+S, the periodic
+     * pass, the teardown hook, a named save. A writer that skips it can leave the user's file missing or half written.
+     */
+    public boolean saveLayoutAtomically(final File layoutFile, final String origin) {
+        return publishLayoutAtomically(layoutFile, origin);
+    }
+
+    private boolean publishLayoutAtomically(final File layoutFile, final String origin) {
+        lastWriteThreadName = Thread.currentThread().getName();
+        final File staging = getStagingFile(layoutFile);
+        boolean written = false;
         try {
+            //saveLayout answers now: a write that failed part-way can leave a non-empty staging file behind, and the
+            //point of staging is that the published document is whole
+            written = saveLayout(staging);
+            if (!written || !staging.isFile() || staging.length() == 0) {
+                //the pending-placeholder guard refused, or the write itself failed; either way the previous file stands
+                return false;
+            }
+            //the version stamp is the cheapest fact that says the staged document is complete
+            final int stamped = readVersionStamp(staging);
+            if (stamped != LAYOUT_VERSION) {
+                LOG.warn("Not publishing [%s] for [%s]: the staged document is stamped version [%s], expected [%s].",
+                        staging.getAbsolutePath(), origin, Integer.valueOf(stamped),
+                        Integer.valueOf(LAYOUT_VERSION));
+                return false;
+            }
             Files.moveAtomic(staging.toPath(), layoutFile.toPath());
-            LOG.info("Layout published at shutdown: [%s], [%s] bytes.", layoutFile.getAbsolutePath(),
-                    layoutFile.length());
-        } catch (final Exception e) {
-            Err.process(e);
+            LOG.info("Layout published for [%s]: [%s], [%s] bytes, version [%s], by thread [%s].", origin,
+                    layoutFile.getAbsolutePath(), layoutFile.length(), LAYOUT_VERSION, lastWriteThreadName);
+            return true;
+        } catch (final Throwable t) {
+            //a save attempt that throws must not kill the calling thread quietly - at teardown that was invisible
+            LOG.warn("The layout save for [%s] failed for [%s]: [%s]", origin, layoutFile.getAbsolutePath(), t);
+            Err.process(t);
+            return false;
+        } finally {
+            //one staged file per attempt, and none of them survives the attempt
             Files.deleteQuietly(staging);
         }
     }
 
-    public void restoreLayout(final File layoutFile) {
-        restoreLayout(layoutFile, java.util.Set.of());
+    /**
+     * Arms the periodic pass. The body contains itself: the house scheduled executor does not keep a periodic task
+     * alive after it throws, and its default handler does not report the death either, so one failure would silently
+     * switch this guarantee off for the rest of the session.
+     */
+    private synchronized void scheduleAutosave(final File layoutFile) {
+        if (autosaveFuture != null) {
+            //one pass per installation - a re-installed manager must not stack timers on one file
+            autosaveFuture.cancel(false);
+        }
+        autosaveFuture = AUTOSAVE_EXECUTOR.scheduleWithFixedDelay(new Runnable() {
+            @Override
+            public void run() {
+                autosaveTick(layoutFile);
+            }
+        }, AUTOSAVE_INTERVAL.millisValue(), AUTOSAVE_INTERVAL.millisValue(), TimeUnit.MILLISECONDS);
+    }
+
+    /**
+     * What the schedule actually calls. A seam so the cells can exercise the tick itself: a cell that calls
+     * {@code queueAutosavePass} directly survives a tick that went back to writing on the pool thread - measured
+     * 2026-12-16, where exactly that arm survived the whole suite.
+     */
+    public void autosaveTick(final File layoutFile) {
+        queueAutosavePass(layoutFile);
+    }
+
+    /**
+     * The timer body. It hands the pass to the EDT rather than writing on the pool thread: with every writer running
+     * on the EDT, two of them cannot share one staging path, and the guard keeps a wedged EDT from queueing pass after
+     * pass. Public for the cells - the law it carries is only observable if a cell can call it and read which thread
+     * ended up writing.
+     */
+    public void queueAutosavePass(final File layoutFile) {
+        if (!autosavePassQueued.compareAndSet(false, true)) {
+            LOG.info("The previous autosave pass has not reached the EDT yet - skipping this one.");
+            return;
+        }
+        EventDispatchThreadUtil.invokeLater(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    runAutosavePass(layoutFile);
+                } finally {
+                    autosavePassQueued.set(false);
+                }
+            }
+        });
+    }
+
+    /** One pass, never throwing. Public for the cells, which can pin the law without waiting out the interval. */
+    public void runAutosavePass(final File layoutFile) {
+        try {
+            publishLayoutAtomically(layoutFile, "the autosave");
+        } catch (final Throwable t) {
+            LOG.warn("The layout autosave for [%s] threw: [%s]", layoutFile, t);
+            Err.process(t);
+        }
+    }
+
+    public boolean restoreLayout(final File layoutFile) {
+        return restoreLayout(layoutFile, java.util.Set.of());
     }
 
     /**
@@ -260,7 +540,7 @@ public class PersistentLayoutManager {
      *        records and each later start would reopen a tab nothing can fill. Pruning the file instead is not safe:
      *        the records live in the framework's own {@code <child key=...>}/{@code <entry id=...>} persistence tree.
      */
-    public void restoreLayout(final File layoutFile, final Set<String> declaredStandInIds) {
+    public boolean restoreLayout(final File layoutFile, final Set<String> declaredStandInIds) {
         final int stampedVersion = readVersionStamp(layoutFile);
         //a file without a stamp comes from a build before the region model was versioned - its split node ids live in
         //the same integer space the framework now uses for its own generated nodes, so applying it under the current
@@ -269,7 +549,7 @@ public class PersistentLayoutManager {
             LOG.info("Ignoring layout [%s]: it is stamped version [%s] (0 means written before versioning existed),"
                     + " this build is version [%s] - placing views in their programmed regions instead. Use Reset"
                     + " Layout to discard the file.", layoutFile.getAbsolutePath(), stampedVersion, LAYOUT_VERSION);
-            return;
+            return false;
         }
         final Set<String> found = extractPlaceholders(layoutFile);
         final Set<String> placeholders = ILockCollectionFactory.getInstance(false).newLinkedSet();
@@ -293,9 +573,12 @@ public class PersistentLayoutManager {
         if (placeholders.isEmpty()) {
             //nothing named in the file: applying it would only tear the running layout down
             LOG.info("Ignoring layout [%s]: it names no dockable to restore.", layoutFile.getAbsolutePath());
-            return;
+            return false;
         }
 
+        //whether this is a start that has not seen its views yet, or a running session putting a saved arrangement
+        //back over the one on screen. The two need different treatment of a slot the file names but nothing fills.
+        final boolean runningSession = contentPane.hasOpenViews();
         for (final String placeholder : placeholders) {
             final PlaceholderView placeholderView = new PlaceholderView(placeholder);
             contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
@@ -307,13 +590,215 @@ public class PersistentLayoutManager {
 
         try {
             contentPaneView.getControl().readXML(layoutFile);
-            LOG.info("Layout restored from [%s] for [%s] dockables.", layoutFile.getAbsolutePath(),
-                    placeholders.size());
+            LOG.info("Layout restored from [%s]: [%s] slot(s) named by the file, each put in as a stand-in first - a"
+                    + " view that is already open keeps its place, and while a stand-in stays open this session's"
+                    + " arrangement is not saved.", layoutFile.getAbsolutePath(), placeholders.size());
+            notifyLayoutApplied();
+            if (runningSession) {
+                //The fill pass has had its chance: a stand-in still open at this point stands for a view this session
+                //will not open, and the pending-placeholder guard would then refuse every later save - the arrangement
+                //the user just applied would never reach disk. A start keeps its previews; a running session does not.
+                final int dropped = contentPane.removeOpenPlaceholders();
+                if (dropped > 0) {
+                    LOG.info("Dropped [%s] stand-in(s) the restored file named for views this running session did not"
+                            + " open - one left open would block every later save of what is on screen now.",
+                            Integer.valueOf(dropped));
+                }
+            }
+            return true;
         } catch (final IOException e) {
             //the framework has already torn the running layout down at this point, so silence here means an empty UI
             //with no hint how it got that way
             Err.process(e);
+            return false;
         }
+    }
+
+
+    public synchronized void addLayoutAppliedListener(final Runnable listener) {
+        layoutAppliedListeners.add(listener);
+    }
+
+    private synchronized List<Runnable> layoutAppliedSnapshot() {
+        return new ArrayList<>(layoutAppliedListeners);
+    }
+
+    /**
+     * Each pass runs on its own thread, never on the caller's. The listeners open views, and a listener's own method
+     * takes that listener's monitor - which a strategy thread can be holding while it waits for the EDT (at the lines:
+     * {@code AViewStrategyListener.onTickTimeFinished} is synchronized and reaches {@code ContentPane.showView}, which
+     * is {@code @EventDispatchThread(INVOKE_AND_WAIT)}). Called from the EDT that is a cycle: the EDT parks on the
+     * monitor while the monitor's holder parks on the EDT, and neither side has a timeout.
+     */
+    private void notifyLayoutApplied() {
+        for (final Runnable listener : layoutAppliedSnapshot()) {
+            final Thread pass = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        listener.run();
+                    } catch (final Throwable t) {
+                        //one application's fill pass must not undo another's layout, and it must not go quiet either
+                        LOG.warn("The layout-apply pass threw: [%s]", t);
+                        Err.process(t);
+                    }
+                }
+            }, "layout-apply-fill");
+            pass.setDaemon(true);
+            pass.start();
+        }
+    }
+
+
+    public String getCurrentNamedLayout() {
+        return currentNamedLayout;
+    }
+
+    /**
+     * Saves what is on screen under a name. The pending-placeholder guard is shared with the automatic saves, but an
+     * explicit verb has to answer to the user rather than to the log: a refusal that only writes a line is how "I saved
+     * it and it did not stick" ends up blamed on the menu.
+     */
+    public boolean saveNamedLayout(final String name) {
+        return saveNamedLayout(name, true);
+    }
+
+    /**
+     * @param reportToUser whether a refusal also reaches the screen. An automatic caller is happy with the log; an
+     *        explicit verb is not, and the cells pin the decision without opening a modal on a suite fork.
+     */
+    public boolean saveNamedLayout(final String name, final boolean reportToUser) {
+        final File target = NamedLayouts.getFile(name);
+        if (target == null) {
+            LOG.warn("Refusing to save a layout under [%s]: the name does not map to a file in [%s].", name,
+                    NamedLayouts.getDirectory().getAbsolutePath());
+            if (reportToUser) {
+                Dialogs.showMessageDialog(dialogParent(), "That name cannot be used for a layout.");
+            }
+            return false;
+        }
+        final String collision = NamedLayouts.findCollidingName(name);
+        if (collision != null) {
+            //two spellings can map to one file (normalisation rewrites : * ? < > = ' | " to letters, and a Windows
+            //checkout folds case); silently rewriting the entry the user did not name is never the right answer
+            LOG.warn("Refusing to save a layout as [%s]: it maps to the same file as the existing layout [%s].", name,
+                    collision);
+            if (reportToUser) {
+                Dialogs.showMessageDialog(dialogParent(), "[" + name
+                        + "] would replace the existing layout [" + collision + "] - choose another name.");
+            }
+            return false;
+        }
+        final Set<String> pending = contentPane.getOpenPlaceholderIds();
+        if (!pending.isEmpty()) {
+            LOG.info("Not saving the layout as [%s]: [%s] views are still pending - [%s].",
+                    NamedLayouts.toName(target), Integer.valueOf(pending.size()), pending);
+            if (!reportToUser) {
+                return false;
+            }
+            Dialogs.showMessageDialog(dialogParent(), "[" + pending.size()
+                    + "] views have not finished loading yet, so what is on screen is not yet an arrangement worth"
+                    + " saving. Wait for them and save again.");
+            return false;
+        }
+        final String layoutName = NamedLayouts.toName(target);
+        if (!publishLayoutAtomically(target, "the layout '" + layoutName + "'")) {
+            return false;
+        }
+        currentNamedLayout = layoutName;
+        return true;
+    }
+
+    /**
+     * Applies a named layout to the running session. The framework tears the current arrangement down before putting
+     * the recorded tree back, which is why the menu asks first; a version this build refuses is reported to the user
+     * and not only to the log.
+     */
+    public boolean applyNamedLayout(final String name) {
+        return applyNamedLayout(name, true);
+    }
+
+    public boolean applyNamedLayout(final String name, final boolean reportToUser) {
+        final File target = NamedLayouts.getFile(name);
+        if (target == null || !target.isFile()) {
+            LOG.info("Cannot apply layout [%s]: no such file.", name);
+            if (reportToUser) {
+                Dialogs.showMessageDialog(dialogParent(), "That layout is no longer there.");
+            }
+            return false;
+        }
+        if (!restoreLayout(target)) {
+            //restoreLayout names the reason in the log (foreign version, nothing to restore, unreadable file)
+            if (!reportToUser) {
+                return false;
+            }
+            Dialogs.showMessageDialog(dialogParent(), "The layout '" + NamedLayouts.toName(target)
+                    + "' could not be applied - this build may not understand it (see the log).");
+            return false;
+        }
+        currentNamedLayout = NamedLayouts.toName(target);
+        return true;
+    }
+
+    public boolean deleteNamedLayout(final String name) {
+        if (!NamedLayouts.delete(name)) {
+            LOG.info("Layout [%s] is still on disk after the delete attempt - not reporting it as removed.", name);
+            return false;
+        }
+        final String fileName = NamedLayouts.toFileName(name);
+        if (fileName != null && fileName.equals(currentNamedLayout)) {
+            currentNamedLayout = null;
+        }
+        LOG.info("Layout [%s] deleted from [%s].", name, NamedLayouts.getDirectory().getAbsolutePath());
+        return true;
+    }
+
+    /**
+     * The View -> Layouts submenu: keep the current arrangement under a name, put one back, drop one, and the reset
+     * entry that already existed as a top-level item. A factory rather than a stored menu, because {@code MenuBarView}
+     * re-invokes {@code getViewMenuItems()} on every popup and drops the children again on close - so the list can read
+     * the directory here and cannot go stale between saves.
+     */
+    public JMenu newLayoutsMenu() {
+        final JMenu menu = new JMenu("Layouts");
+        menu.setName("layouts");
+        final JMenuItem saveAs = new JMenuItem("Save Current As...");
+        saveAs.setName("saveNamedLayout");
+        saveAs.addActionListener(e -> {
+            final String name = Dialogs.showInputDialog(dialogParent(), "Name for the arrangement on screen:");
+            if (name != null) {
+                saveNamedLayout(name);
+            }
+        });
+        menu.add(saveAs);
+        final List<String> names = NamedLayouts.listNames();
+        if (!names.isEmpty()) {
+            final String current = currentNamedLayout;
+            for (final String name : names) {
+                final JMenu entry = new JMenu(name.equals(current) ? name + " (current)" : name);
+                final JMenuItem apply = new JMenuItem("Apply");
+                apply.setName("applyNamedLayout");
+                apply.addActionListener(e -> {
+                    if (Dialogs.showConfirmDialog(dialogParent(), "Apply layout [" + name
+                            + "]? What is on screen now will be replaced.") == javax.swing.JOptionPane.OK_OPTION) {
+                        applyNamedLayout(name);
+                    }
+                });
+                entry.add(apply);
+                final JMenuItem remove = new JMenuItem("Delete");
+                remove.setName("deleteNamedLayout");
+                remove.addActionListener(e -> {
+                    if (Dialogs.showConfirmDialog(dialogParent(), "Delete layout [" + name + "]?") == javax.swing.JOptionPane.OK_OPTION) {
+                        deleteNamedLayout(name);
+                    }
+                });
+                entry.add(remove);
+                menu.add(entry);
+            }
+        }
+        menu.addSeparator();
+        menu.add(newResetLayoutMenuItem());
+        return menu;
     }
 
     /**
@@ -340,7 +825,7 @@ public class PersistentLayoutManager {
         final JMenuItem item = new JMenuItem("Reset Layout");
         item.setName("resetLayout");
         item.addActionListener(e -> {
-            if (Dialogs.showConfirmDialog(null, "Reset the window layout to this build's default? Your saved"
+            if (Dialogs.showConfirmDialog(dialogParent(), "Reset the window layout to this build's default? Your saved"
                     + " arrangement will be discarded.") == javax.swing.JOptionPane.OK_OPTION) {
                 resetLayout();
             }

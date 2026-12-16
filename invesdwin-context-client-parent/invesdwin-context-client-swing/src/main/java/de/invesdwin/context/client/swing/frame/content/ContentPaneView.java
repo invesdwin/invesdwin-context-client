@@ -257,7 +257,7 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
      * Ctrl+S. Extracted from the key dispatcher so the choice of writer is reachable from a cell - the dispatcher is an
      * anonymous listener only the framework calls, so without this seam nothing pins which writer a hand save uses.
      * <p>
-     * It goes through {@link PersistentLayoutManager#saveLayout(java.io.File)} exactly like the auto-save hook does:
+     * It goes through the manager's one writer shape, exactly like the auto-save and the periodic pass do:
      * that is the one writer that refuses to persist a skeleton while placeholders are still open and that leaves a log
      * line either way. The version this replaces wrote the file itself and swallowed the failure in an empty catch, so
      * "nothing happened" was indistinguishable from "saved" and a hand save during the early UI could persist the
@@ -266,7 +266,10 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
     public void handSaveLayout() {
         final PersistentLayoutManager layoutManager = GuiService.get().getPersistentLayoutManager();
         if (layoutManager != null) {
-            layoutManager.saveLayout(PersistentLayoutManager.getLayoutFile());
+            //Deliberately no dialog here, unlike the menu verbs: Ctrl+S is reachable from a key handler that the
+            //module's own cells drive, and a modal refusal turned the suite fork into a hang (measured 2026-12-16).
+            //The publish path already logs the refusal and its reason, which is what a hand save answers with.
+            layoutManager.saveLayoutAtomically(PersistentLayoutManager.getLayoutFile(), "the hand save (Ctrl+S)");
         } else {
             Err.process(new IllegalStateException("Ctrl+S: this application has no PersistentLayoutManager - the"
                     + " hand save has nowhere to write"));
