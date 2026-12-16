@@ -629,6 +629,9 @@ public class PersistentLayoutManager {
      * {@code AViewStrategyListener.onTickTimeFinished} is synchronized and reaches {@code ContentPane.showView}, which
      * is {@code @EventDispatchThread(INVOKE_AND_WAIT)}). Called from the EDT that is a cycle: the EDT parks on the
      * monitor while the monitor's holder parks on the EDT, and neither side has a timeout.
+     * <p>
+     * The pass is asynchronous with the apply, so no caller may assume the application has filled its slots by
+     * the time {@code restoreLayout} returns - a cell that asserted that synchronously went red.
      */
     private void notifyLayoutApplied() {
         for (final Runnable listener : layoutAppliedSnapshot()) {

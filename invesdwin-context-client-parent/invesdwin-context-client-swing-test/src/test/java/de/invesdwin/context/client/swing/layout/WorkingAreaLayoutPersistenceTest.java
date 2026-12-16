@@ -856,6 +856,12 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(file));
             layoutManager().addLayoutAppliedListener(() -> calls[0]++);
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            //the pass is asynchronous by design (it must not run on the EDT), so the cell waits for it rather than
+            //pretending the apply is synchronous with it
+            final long deadline = FDateMillis.nowMillis() + 5000L;
+            while (calls[0] == 0 && FDateMillis.nowMillis() < deadline) {
+                Thread.sleep(50);
+            }
             Assertions.assertThat(Integer.valueOf(calls[0])).as("an applied layout asks its fill pass").isEqualTo(1);
             final File foreign = File.createTempFile("client-swing-apply-notify-foreign", ".xml");
             try {
@@ -936,6 +942,55 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         }
     }
 
+
+    /**
+     * What the running-session drop actually costs, pinned instead of assumed. A slot for a view this session has not
+     * opened yet is dropped when a layout is applied to a session that already has views on screen - keeping it would
+     * block every later save forever - so that view cannot be pulled into the region the file recorded for it. It must
+     * still open, and into its programmed region, and the session must still be able to save afterwards. That is the
+     * trade, and it is only honest if a cell says what the dropped slot does and does not buy.
+     */
+    @Test
+    public void aViewArrivingAfterAMidSessionApplyStillGetsItsProgrammedRegion() throws Exception {
+        //control: the pair as one session places and saves it
+        startFromAnEmptyStation();
+        final TestModelView controlChart = show("chart", WorkingAreaLocation.Center);
+        final TestModelView controlLate = show("positionManager", WorkingAreaLocation.South);
+        final Map<String, String> controlSizes = DockingTestMeasurements.sizesOf(controlChart, controlLate);
+        final long controlSouth = areaOf(controlSizes.get("positionManager"));
+        final long controlCentre = areaOf(controlSizes.get("chart"));
+        Assertions.assertThat(Long.valueOf(controlSouth)).as("the control south strip has an area").isPositive();
+
+        final File file = File.createTempFile("client-swing-apply-then-arrive", ".xml");
+        final File afterApply = File.createTempFile("client-swing-apply-then-save", ".xml");
+        Assertions.assertThat(Boolean.valueOf(afterApply.delete())).isTrue();
+        try {
+            //the file DOES record positionManager, because it was open when the arrangement was written
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(file));
+            startFromAnEmptyStation();
+            //a running session that has only the chart open applies it: the south slot has nothing to receive it yet
+            show("chart", WorkingAreaLocation.Center);
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            //the view that the file names arrives only afterwards
+            final TestModelView late = show("positionManager", WorkingAreaLocation.South);
+            final Map<String, String> afterSizes = DockingTestMeasurements.sizesOf(late);
+            final long lateSouth = areaOf(afterSizes.get("positionManager"));
+            Assertions.assertThat(Long.valueOf(lateSouth))
+                    .as("the view the file named, arriving after the apply, gets the same region it would have had"
+                            + " in the session that wrote the file (control " + controlSouth + ", late " + lateSouth
+                            + ")")
+                    .isCloseTo(Long.valueOf(controlSouth),
+                            org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("and no stand-in is left standing for it").isEmpty();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayoutAtomically(afterApply, "after the drop"));
+            Assertions.assertThat(Boolean.valueOf(afterApply.isFile()))
+                    .as("and the session can save again - the point of dropping the slot").isTrue();
+        } finally {
+            file.delete();
+            afterApply.delete();
+        }
+    }
 
     /**
      * The same file, two moments: at a start the slots the file names stay as previews until their views arrive - that
