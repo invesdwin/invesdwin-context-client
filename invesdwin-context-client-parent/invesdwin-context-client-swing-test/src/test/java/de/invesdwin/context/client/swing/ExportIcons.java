@@ -63,6 +63,13 @@ public final class ExportIcons {
         exportIcon(newIcon(RemixiconMZ.PUSHPIN_2_FILL), "remixiconmz_pushpin_2_fill");
         exportIcon(newIcon(RemixiconMZ.PUSHPIN_2_LINE), "remixiconmz_pushpin_2_line");
 
+        //the first-start stand-in's glyph: outline shapes that read as "held open, waiting", not as progress
+        exportIcon(newIcon(Material2MZ.SCHEDULE), "placeholder_schedule");
+        exportIcon(newIcon(Material2MZ.WATCH_LATER), "placeholder_watch_later");
+        exportIcon(newIcon(Material2MZ.TIMER), "placeholder_timer");
+        exportIcon(newIcon(Jam.CLOCK), "placeholder_jam_clock");
+        exportIcon(newIcon(Jam.HOURGLASS), "placeholder_jam_hourglass");
+
         exportIcon(newIcon(Typicons.PIN), "typicons_pin");
         exportIcon(newIcon(Typicons.PIN_OUTLINE), "typicons_pin_outline");
     }

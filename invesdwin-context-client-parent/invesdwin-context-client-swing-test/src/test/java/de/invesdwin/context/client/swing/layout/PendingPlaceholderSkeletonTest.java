@@ -2,6 +2,8 @@ package de.invesdwin.context.client.swing.layout;
 
 import java.io.File;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
@@ -416,6 +418,67 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
+     * What a reserved space says to the person using the application. It used to print its own internal id
+     * ({@code Placeholder: pending:chart}) into an editable {@code JTextArea} that could take focus; it now names the
+     * thing that will arrive there, on a component that cannot hold a caret. The binding key is untouched - the dockable
+     * id stays exactly what was declared - so this is presentation only, and that is what makes it safe to pin.
+     */
+    @Test
+    public void aStandInNamesWhatWillArriveRatherThanItsOwnId() throws Exception {
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "chart"))
+                .as("a single word is capitalised, prefix gone").isEqualTo("Chart");
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "Order Details"))
+                .as("a phrase id is already the phrase - an application that declares the arriving view's title reads"
+                        + " that title on screen with no extra plumbing")
+                .isEqualTo("Order Details");
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "orderDetails"))
+                .as("a camel-case id becomes two words").isEqualTo("Order Details");
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "Position-Manager"))
+                .as("a dash is a word boundary").isEqualTo("Position Manager");
+        Assertions.assertThat(PlaceholderView.displayName("TradeAlertsView"))
+                .as("an id without the prefix is still humanised").isEqualTo("Trade Alerts View");
+
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        declared.put(PlaceholderView.STAND_IN_PREFIX + "details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
+        final PlaceholderView standIn = (PlaceholderView) view(PlaceholderView.STAND_IN_PREFIX + "details");
+        Assertions.assertThat(standIn).as("the stand-in is still bound by its declared id").isNotNull();
+        Assertions.assertThat(standIn.getDockableUniqueId())
+                .as("presentation does not change the binding key").isEqualTo(PlaceholderView.STAND_IN_PREFIX + "details");
+        Assertions.assertThat(standIn.getTitle()).as("the tab reads a name").isEqualTo("Details");
+
+        final javax.swing.JPanel panel = standIn.getComponent();
+        Assertions.assertThat(panel.isFocusable()).as("a reserved space must not take focus").isFalse();
+        final java.util.List<String> texts = new java.util.ArrayList<>();
+        collectText(panel, texts);
+        Assertions.assertThat(texts).as("the space names what will arrive, and prints no internal id")
+                .containsExactly("Details", "waiting for this view");
+        Assertions.assertThat(String.join(" ", texts)).doesNotContain(PlaceholderView.STAND_IN_PREFIX);
+    }
+
+    private void collectText(final java.awt.Container container, final java.util.List<String> into) {
+        for (final java.awt.Component c : container.getComponents()) {
+            if (c instanceof javax.swing.JLabel) {
+                //the glyph is a label with an icon and no text; the census here is about WORDS, so a blank label is
+                //not a finding - skipping it is what keeps "prints no internal id" a statement about the text
+                final String text = ((javax.swing.JLabel) c).getText();
+                if (text != null && !text.isEmpty()) {
+                    into.add(text);
+                }
+            } else if (c instanceof javax.swing.text.JTextComponent) {
+                Assertions.assertThat(((javax.swing.text.JTextComponent) c).isEditable())
+                        .as("a stand-in must not be an editable field").isFalse();
+                Assertions.assertThat(c.isFocusable()).as("and must not hold the caret").isFalse();
+                into.add(((javax.swing.text.JTextComponent) c).getText());
+            }
+            if (c instanceof java.awt.Container) {
+                collectText((java.awt.Container) c, into);
+            }
+        }
+    }
+
+    /**
      * The bound the review panel found missing: the repair licence must never attach to a session whose geometry is
      * already on screen. In production the dangerous route is not the static declaration (which stands down when the
      * area is busy) but the trading app's dynamic one - {@code TradingPendingRegionSkeleton.declareIfEmpty} only asks
@@ -518,6 +581,44 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             for (final String ghost : new String[] { "ghost:center", "ghost:east", "ghost:south" }) {
                 Assertions.assertThat(view(ghost)).as("[" + ghost + "] never reopened").isNull();
             }
+
+            //pinned, not fixed: the refusal is at the read, so the next save writes the ghost records straight back
+            //into the file. A session that restores and saves therefore carries them forever, and only the read
+            //keeps them off the screen. Removing them from the framework's own persistence tree was tried (XML
+            //surgery on the backup records) and reverted, because it deleted the wrong nodes - so this is a named
+            //residual, and this is what makes it testable rather than folklore.
+            //the views have to be shown first: a session whose restored slots are still placeholders is exactly the
+            //half-loaded state the save guard refuses, so a second save here would write nothing at all.
+            contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+            contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+            contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the restored slots have been adopted")
+                    .doesNotContain("chart", "orderDetails", "positionManager");
+            //the save guard is global, and other cells in this JVM leave their own stand-ins open, so this cell closes
+            //whatever is still standing in before it asks for a second save. Snapshot first: the loop mutates the very
+            //collection the accessor builds.
+            final String[] leftovers = contentPane.getOpenPlaceholderIds().toArray(new String[0]);
+            for (final String leftover : leftovers) {
+                final AView<?, ?> standIn = view(leftover);
+                if (standIn != null) {
+                    contentPane.removeView(standIn);
+                }
+            }
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no stand-in is left in the way of a save")
+                    .isEmpty();
+
+            final File secondSave = File.createTempFile("client-swing-ghost-reaccumulated", ".xml");
+            Assertions.assertThat(secondSave.delete()).isTrue();
+            try {
+                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(secondSave));
+                Assertions.assertThat(Boolean.valueOf(secondSave.exists()))
+                        .as("the refused-restore session did write a layout").isTrue();
+                Assertions.assertThat(Files.readFileToString(secondSave).contains("ghost:"))
+                        .as("the refused stand-in records are still re-written by the next save")
+                        .isTrue();
+            } finally {
+                secondSave.delete();
+            }
         } finally {
             layoutFile.delete();
         }
@@ -550,6 +651,175 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             Assertions.assertThat(xml).as("and the open one is there too").contains("dock.single.chart");
         } finally {
             layoutFile.delete();
+        }
+    }
+
+
+    /**
+     * The other half of the licence: a session that came from a saved layout never arms the region repair, so an
+     * arrangement tuned by hand stays tuned when the real views bind to their restored slots. Everything so far pinned
+     * the first-start case; this is the offline half of the live claim, built with the instrument a live run also has -
+     * the file - because the framework reads a hand-edited {@code divider} back as the node's divider.
+     * <p>
+     * What this cell does NOT pin, stated because an arm showed it: forcing the repair licence inside
+     * {@code reapplyRegionsIfSkeletonMode()} leaves it green, because a restored session never reaches that method - the
+     * arriving views are adopted by id and displace no stand-in, and the repair only fires after a displacement. So the
+     * mutation-sensitive half of "a restored session is never repaired" is the arm-time {@code hasOpenViews()} guard,
+     * pinned by {@link #aSessionThatAlreadyHasViewsOpenIsNeverLicensed()}; what this cell owns is the composite: a
+     * hand-tuned file, restored, adopted, and still hand-tuned afterwards.
+     */
+    @Test
+    public void aHandTunedRestoredLayoutIsNotFlattenedWhenTheViewsArrive() throws Exception {
+        startFromAnEmptyStation();
+        showAppViews();
+        final Map<String, String> programmed = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("positionManager"));
+
+        final File layoutFile = File.createTempFile("client-swing-handtuned", ".xml");
+        Assertions.assertThat(layoutFile.delete()).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final String saved = Files.readFileToString(layoutFile);
+            //derived from the file rather than assumed: every wide split in this layout is moved by hand, and the cell
+            //aborts if there was no such attribute to move
+            final Pattern pattern = Pattern.compile("divider=\"([0-9.]+)\"");
+            final Matcher matcher = pattern.matcher(saved);
+            final StringBuffer edited = new StringBuffer(saved.length());
+            int moved = 0;
+            while (matcher.find()) {
+                if (Double.parseDouble(matcher.group(1)) > 0.5D) {
+                    matcher.appendReplacement(edited, "divider=\"0.3\"");
+                    moved++;
+                }
+            }
+            matcher.appendTail(edited);
+            Assertions.assertThat(Integer.valueOf(moved)).as("the saved layout has a wide split to move")
+                    .isGreaterThan(Integer.valueOf(0));
+            Assertions.assertThat(Files.writeStringToFileIfDifferent(layoutFile, edited.toString()))
+                    .as("the hand edit reaches the file").isTrue();
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            Assertions.assertThat(contentPane.isSkeletonMode())
+                    .as("a restored session is never licensed for the region repair").isFalse();
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("the restored slots are held until the views carrying their ids arrive")
+                    .contains("chart", "orderDetails", "positionManager");
+            final Map<String, String> restored = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                    view("positionManager"));
+            //the edit must be visible before the arrival means anything: if a restored layout measured the programmed
+            //geometry anyway, the next assertion would be comparing two identical things
+            long biggestMove = 0;
+            for (final String id : programmed.keySet()) {
+                final long now = areaOf(restored.get(id));
+                final long before = areaOf(programmed.get(id));
+                final long delta = now >= before ? now - before : before - now;
+                if (delta > biggestMove) {
+                    biggestMove = delta;
+                }
+            }
+            Assertions.assertThat(Long.valueOf(biggestMove))
+                    .as("the hand-tuned geometry differs from the programmed one by more than the settle tolerance")
+                    .isGreaterThan(Long.valueOf(SETTLE_AREA_TOLERANCE_PX2));
+
+            showAppViews();
+            EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+            final Map<String, String> afterArrival = DockingTestMeasurements.sizesOf(view("chart"),
+                    view("orderDetails"), view("positionManager"));
+            for (final String id : programmed.keySet()) {
+                Assertions.assertThat(areaOf(afterArrival.get(id)))
+                        .as("[" + id + "] keeps the geometry the file recorded - restored " + restored.get(id)
+                                + ", after arrival " + afterArrival.get(id) + ", programmed " + programmed.get(id))
+                        .isCloseTo(areaOf(restored.get(id)),
+                                org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+            }
+        } finally {
+            layoutFile.delete();
+        }
+    }
+    /**
+     * The stand-in's hover text is the channel for the whole phrase: the visible label is deliberately short, so the
+     * tab tooltip and the hover text of the space itself carry the full reservation - what it is held for, when it
+     * opens, and the internal id a support question needs. Asserted on both surfaces, because the tab tooltip goes
+     * through the framework ({@code ContentPaneView} feeds {@code setTitleToolTip}) and the panel tooltip is set
+     * directly, and only the second one is visible in this fixture.
+     */
+    @Test
+    public void theStandInSaysWhatItReservesOnHover() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        declared.put(PlaceholderView.STAND_IN_PREFIX + "Order Details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
+        final PlaceholderView standIn = (PlaceholderView) view(PlaceholderView.STAND_IN_PREFIX + "Order Details");
+        Assertions.assertThat(standIn).as("the phrase-id stand-in is open").isNotNull();
+
+        final String description = standIn.getDescription();
+        Assertions.assertThat(description).as("the reservation sentence names the arriving view and its own id")
+                .contains("Order Details").contains(PlaceholderView.STAND_IN_PREFIX + "Order Details");
+        Assertions.assertThat(description).as("and it does not fall back to the dead resource-bundle key")
+                .doesNotContain("View.description");
+
+        final String panelToolTip = standIn.getComponent().getToolTipText();
+        Assertions.assertThat(panelToolTip).as("the reserved space itself answers the same question").isNotNull();
+        Assertions.assertThat(panelToolTip).as("house tooltip markup wraps the same sentence")
+                .contains("Order Details");
+
+        //the framework channel, asserted where it lands rather than in a screenshot: a live grab of a hover cannot tell
+        //the tab tooltip from the panel tooltip when both carry the same sentence, and the pointer sits on the boundary.
+        Assertions.assertThat(standIn.getDockable()).as("the stand-in has a dockable to hang the tooltip on").isNotNull();
+        //the fork the build resolves (1.1.3p1) has no public CDockable interface, so the cast goes through the
+        //application-side dockable class the content pane actually creates
+        Assertions.assertThat(((de.invesdwin.context.client.swing.frame.content.ContentPaneDockable) standIn
+                .getDockable()).getTitleToolTip())
+                .as("setTitleToolTip really was fed - the value the framework hands to the tab")
+                .isEqualTo(description);
+        Assertions.assertThat(description.split("\\n").length)
+                .as("one line: the framework path calls setToolTipText verbatim, and Swing ignores newlines there")
+                .isEqualTo(1);
+    }
+
+    /**
+     * The reserved space is marked, not just labelled: a quiet outline glyph above the words, so the frame reads as
+     * "kept for something" at a glance. Asserted as a census of the label chain - one glyph label carrying an icon and
+     * no text, ahead of the two labels that carry text - because that ordering is the thing asked for, and a cell that
+     * only counted components would pass with the glyph at the bottom.
+     */
+    @Test
+    public void theReservedSpaceIsMarkedWithAGlyphAboveItsWords() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        declared.put(PlaceholderView.STAND_IN_PREFIX + "chart", WorkingAreaLocation.Center);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
+        final PlaceholderView standIn = (PlaceholderView) view(PlaceholderView.STAND_IN_PREFIX + "chart");
+        Assertions.assertThat(standIn).as("the stand-in is open").isNotNull();
+
+        final java.util.List<String> shapes = new java.util.ArrayList<>();
+        collectLabels(standIn.getComponent(), shapes);
+        Assertions.assertThat(shapes).as("glyph, then the two words - in that order")
+                .containsExactly("[icon]", "Chart", "waiting for this view");
+
+        Assertions.assertThat(standIn.getIcon()).as("the tab carries the same mark").isNotNull();
+        Assertions.assertThat(Integer.valueOf(standIn.getIcon().getIconWidth()))
+                .as("and it is scaled, not the raw 256 px export").isBetween(16, 64);
+    }
+
+    private void collectLabels(final java.awt.Container container, final java.util.List<String> into) {
+        for (final java.awt.Component c : container.getComponents()) {
+            if (c instanceof javax.swing.JLabel) {
+                final javax.swing.JLabel label = (javax.swing.JLabel) c;
+                final String text = label.getText();
+                if (label.getIcon() != null) {
+                    Assertions.assertThat(text).as("the glyph label carries no text").isNullOrEmpty();
+                    Assertions.assertThat(Boolean.valueOf(label.isFocusable()))
+                            .as("and never takes focus").isFalse();
+                    into.add("[icon]");
+                } else if (text != null && !text.isEmpty()) {
+                    into.add(text);
+                }
+            }
+            if (c instanceof java.awt.Container) {
+                collectLabels((java.awt.Container) c, into);
+            }
         }
     }
 

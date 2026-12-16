@@ -227,6 +227,10 @@ public class ContentPane {
         regionsReapplyQueued = true;
         EventDispatchThreadUtil.invokeLater(() -> {
             regionsReapplyQueued = false;
+            //the marker a live run reads to tell a previewed session from a restored one: a restored session never
+            //arms the licence, so this line is absent there. Without it the distinction is only visible geometrically.
+            LOG.info("Re-applying the programmed regions: the stand-in batch has drained and [%s] views are now in"
+                    + " place.", Integer.valueOf(id_visibleView.size()));
             reapplyRegions();
         });
     }
