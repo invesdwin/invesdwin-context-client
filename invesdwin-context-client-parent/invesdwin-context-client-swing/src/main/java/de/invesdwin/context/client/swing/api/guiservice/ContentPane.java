@@ -343,6 +343,34 @@ public class ContentPane {
      * ID can either be a dockableUniqueId or a viewId (since dockableUniqueId will inherit viewId if that is
      * specified).
      */
+    /**
+     * Whether a stand-in is already on screen for a view that is only now becoming available. Matched first by the id
+     * bridge the declaration routes use ({@code PlaceholderView.STAND_IN_PREFIX + the application's view id}), then by
+     * the region it would take - those are the only two identification rules that exist, because a real view's dockable
+     * id is a model-derived composite and never equals a stand-in id. A null {@code standInId} asks by region only -
+     * that is the chart case, where the name is per-chart configuration and identifies nothing.
+     * <p>
+     * Annotated on purpose: the map it reads is explicitly not thread-safe and the plain {@code findView} answers on
+     * the caller's thread. A registration site is rarely the EDT, so the hop is the point.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public boolean hasStandInFor(final String standInId, final IWorkingAreaLocation location) {
+        if (standInId != null && id_visibleView.get(standInId) instanceof PlaceholderView) {
+            return true;
+        }
+        for (final AView<?, ?> candidate : id_visibleView.values()) {
+            if (!(candidate instanceof PlaceholderView)) {
+                continue;
+            }
+            final IDockable dockable = candidate.getDockable();
+            if (dockable instanceof ContentPaneDockable
+                    && ((ContentPaneDockable) dockable).getLocation() == location) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public AView<?, ?> findView(final String id) {
         if (id == null) {
             return null;

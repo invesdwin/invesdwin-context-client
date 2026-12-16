@@ -848,4 +848,41 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         }
     }
 
+    /**
+     * The lookup a registration site uses when it wants to know whether its space is already previewed. Three rules,
+     * all of them load-bearing: the id bridge the declaration routes build, the region as a fallback (because a real
+     * view's dockable id is a model-derived composite that can never equal a stand-in id), and the negative case that
+     * keeps this from opening something into a region the user is already using for real views.
+     */
+    @Test
+    public void aRegistrationCanAskWhetherItsSpaceIsAlreadyPreviewed() throws Exception {
+        startFromAnEmptyStation();
+        final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        declared.put(PlaceholderView.STAND_IN_PREFIX + "Order Details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
+
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Order Details",
+                WorkingAreaLocation.East)))
+                .as("the id bridge the declaration route uses answers the question directly").isTrue();
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Whatever",
+                WorkingAreaLocation.East)))
+                .as("and the region answers it even when the id does not match, which is the normal case for a real view")
+                .isTrue();
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Whatever",
+                WorkingAreaLocation.South)))
+                .as("but never for a region nothing is standing in for").isFalse();
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(null, WorkingAreaLocation.East)))
+                .as("a null id asks by region only - the chart case, whose name is configuration data").isTrue();
+
+        //and once the region holds a real view, the question must answer no: a second arriving view is not a preview to
+        //fill, and opening on this rule must not turn into opening on every registration forever
+        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("the stand-in was displaced by the arriving view").doesNotContain(
+                        PlaceholderView.STAND_IN_PREFIX + "Order Details");
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Whatever",
+                WorkingAreaLocation.East)))
+                .as("no stand-in left in that region").isFalse();
+    }
+
 }

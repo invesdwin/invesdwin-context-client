@@ -424,4 +424,61 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         }
     }
 
+    /**
+     * A terminated session used to lose its arrangement: the only writer was the hideMainFrame hook, which a SIGTERM
+     * never reaches (measured live 2026-12-15 - a TERM'd demo left no layout.xml behind). These two cells pin the
+     * decision the teardown seam makes and the guard it shares with the exit path; that the seam is reached at JVM exit
+     * is witnessed by a live run, not by a unit cell. Called from the test thread on purpose, so the bounded writer
+     * thread the hook uses is the thing under test.
+     */
+    @Test
+    public void aTerminatedSessionStillWritesItsLayout() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        show("positionManager", WorkingAreaLocation.South);
+        final File file = File.createTempFile("client-swing-teardown", ".xml");
+        Assertions.assertThat(file.delete()).isTrue();
+        try {
+            layoutManager().saveLayoutAtShutdown(file);
+            Assertions.assertThat(Boolean.valueOf(file.exists()))
+                    .as("the teardown seam wrote a file for a session that is going away").isTrue();
+            final String xml = Files.readFileToString(file);
+            Assertions.assertThat(xml).as("with the views actually on screen").contains("dock.single.chart")
+                    .contains("dock.single.positionManager");
+            Assertions.assertThat(Integer.valueOf(PersistentLayoutManager.readVersionStamp(file)))
+                    .as("and stamped with this build's region model")
+                    .isEqualTo(Integer.valueOf(PersistentLayoutManager.LAYOUT_VERSION));
+            Assertions.assertThat(Boolean.valueOf(new File(file.getAbsolutePath() + ".teardown").exists()))
+                    .as("the staged file was published, not left lying next to the target").isFalse();
+        } finally {
+            file.delete();
+        }
+    }
+
+    /**
+     * The guard the exit path enforces applies at teardown too: a start whose views have not arrived yet must never
+     * replace the user's file with its skeleton.
+     */
+    @Test
+    public void theTeardownSaveRefusesWhileAStandInStillHoldsASlot() throws Exception {
+        startFromAnEmptyStation();
+        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
+                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
+        standIns.put("pending:chart", WorkingAreaLocation.Center);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("a stand-in is open").isNotEmpty();
+
+        final File file = File.createTempFile("client-swing-teardown-pending", ".xml");
+        Assertions.assertThat(file.delete()).isTrue();
+        try {
+            layoutManager().saveLayoutAtShutdown(file);
+            Assertions.assertThat(Boolean.valueOf(file.exists()))
+                    .as("the teardown save refused instead of saving a preview").isFalse();
+            Assertions.assertThat(Boolean.valueOf(new File(file.getAbsolutePath() + ".teardown").exists()))
+                    .as("and it left no staged file behind either").isFalse();
+        } finally {
+            file.delete();
+        }
+    }
+
 }

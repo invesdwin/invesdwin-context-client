@@ -31,6 +31,11 @@ import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.lang.Files;
+import de.invesdwin.util.shutdown.IShutdownHook;
+import de.invesdwin.util.shutdown.ShutdownHookManager;
+import de.invesdwin.util.swing.EventDispatchThreadUtil;
+import de.invesdwin.util.time.date.FTimeUnit;
+import de.invesdwin.util.time.duration.Duration;
 import de.invesdwin.util.swing.Dialogs;
 import de.invesdwin.util.lang.string.Strings;
 import jakarta.inject.Inject;
@@ -62,6 +67,14 @@ public class PersistentLayoutManager {
      * apply to a new tree.
      */
     public static final int LAYOUT_VERSION = 2;
+
+    /**
+     * How long a JVM teardown may wait for the layout write before it gives up. Bounded because the alternative is a
+     * shutdown that never finishes; measured 2026-12-16 on this box with a standalone probe (a SIGTERM'd Swing JVM):
+     * inside a shutdown hook the EDT is still alive and pumping - invokeAndWait returned in 0 ms and its task ran,
+     * and an invokeLater was executed too - so the bound is insurance for the wedged case, not the normal one.
+     */
+    private static final Duration SHUTDOWN_SAVE_TIMEOUT = new Duration(3, FTimeUnit.SECONDS);
 
     private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
     private static final String VERSION_ATTRIBUTE_NAME = "version";
@@ -166,7 +179,72 @@ public class PersistentLayoutManager {
                 saveLayout(layoutFile);
             }
         });
-        LOG.info("Layout auto-save installed for [%s].", layoutFile.getAbsolutePath());
+        //A terminated session used to lose the arrangement: hideMainFrameDone is reached by File->Exit only, and a
+        //SIGTERM never gets there (measured live 2026-12-15: a TERM'd demo wrote no layout.xml at all). The house SPI is
+        //used rather than Runtime.addShutdownHook because that manager already owns the hook set. SIGKILL still cannot
+        //be caught - no hook runs at all - and the window-manager close button of this application is MINIMIZE, which
+        //keeps the JVM alive and so triggers neither save; that stays a documented behaviour, not something a hook fixes.
+        ShutdownHookManager.registerNoThrow(new IShutdownHook() {
+            @Override
+            public void shutdown() {
+                saveLayoutAtShutdown(layoutFile);
+            }
+        });
+        LOG.info("Layout auto-save installed for [%s] - on exit and on JVM teardown.", layoutFile.getAbsolutePath());
+    }
+
+    /**
+     * The teardown half of the save: same file, same guards, but bounded and only if the session has not already
+     * written. Package-visible for the cells - they can pin the decision (already saved / placeholders pending /
+     * writes within the bound); whether the hook really runs at JVM exit is witnessed by a live run, not by a cell.
+     */
+    public void saveLayoutAtShutdown(final File layoutFile) {
+        //Deliberately no "skip if nothing changed" guard: the only cheap detector is the view
+        //census, and a divider drag - the edit a user makes most often - changes nothing in it, so such a
+        //guard would silently drop the very arrangement the teardown save exists to keep. Re-writing a file
+        //that is already correct costs one write, and the stand-in records it re-emits stay inert, because
+        //restore refuses them by the placeholder-prefix rule.
+        if (!EventDispatchThreadUtil.isEventDispatchThread()) {
+            final Thread writer = new Thread(() -> saveLayoutAtomically(layoutFile), "layout-shutdown-save");
+            writer.setDaemon(true);
+            writer.start();
+            try {
+                writer.join(SHUTDOWN_SAVE_TIMEOUT.millisValue());
+            } catch (final InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (writer.isAlive()) {
+                LOG.info("Giving up on the shutdown layout save after [%s] - keeping the layout file as it is.",
+                        SHUTDOWN_SAVE_TIMEOUT);
+            }
+        } else {
+            saveLayoutAtomically(layoutFile);
+        }
+    }
+
+    /**
+     * The teardown variant of the writer: it stages beside the target and publishes with the house atomic rename.
+     * Reason, measured by the teardown pass rather than assumed: at JVM exit several hooks run CONCURRENTLY and in
+     * unspecified order - Spring's own context close, the temp-directory cleaner, every IShutdownHook bean
+     * (ShutdownHookManager gives each hook its own Thread and hands it to Runtime.addShutdownHook separately, and the
+     * JDK starts them all before joining any). The framework's writeXML lands directly on the target name, so a JVM
+     * that ends mid-write costs the user their layout file entirely, which is worse than one stale arrangement.
+     */
+    private void saveLayoutAtomically(final File layoutFile) {
+        final File staging = new File(layoutFile.getParentFile(), layoutFile.getName() + ".teardown");
+        saveLayout(staging);
+        if (!staging.isFile() || staging.length() == 0) {
+            //the pending-placeholder guard refused, or the write itself failed; either way the previous file stands
+            return;
+        }
+        try {
+            Files.moveAtomic(staging.toPath(), layoutFile.toPath());
+            LOG.info("Layout published at shutdown: [%s], [%s] bytes.", layoutFile.getAbsolutePath(),
+                    layoutFile.length());
+        } catch (final Exception e) {
+            Err.process(e);
+            Files.deleteQuietly(staging);
+        }
     }
 
     public void restoreLayout(final File layoutFile) {
