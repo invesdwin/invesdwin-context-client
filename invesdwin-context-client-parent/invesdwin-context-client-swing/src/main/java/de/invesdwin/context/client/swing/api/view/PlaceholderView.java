@@ -107,7 +107,10 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
             captionSize = MIN_CAPTION_FONT_PX;
         }
         caption.setFont(title.getFont().deriveFont(Font.ITALIC, captionSize));
-        caption.setForeground(UIManager.getColor("Label.disabledForeground"));
+        //the same ink as the name above it: the quietness of a stand-in comes from the glyph, the size and the
+        //italic, not from faded text - disabledForeground rendered as near-white against the station's own panel
+        //colour, which read as a disabled control rather than as a reserved space.
+        caption.setForeground(UIManager.getColor("Label.foreground"));
 
         //hover text on the reserved space itself, not only on its tab: a user who sees an empty box asks what it is
         //for, and the answer is the same sentence the tab tooltip carries

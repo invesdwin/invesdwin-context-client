@@ -455,6 +455,19 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(texts).as("the space names what will arrive, and prints no internal id")
                 .containsExactly("Details", "waiting for this view");
         Assertions.assertThat(String.join(" ", texts)).doesNotContain(PlaceholderView.STAND_IN_PREFIX);
+
+        //both words are written in the same ink. The caption used to be painted in Label.disabledForeground, which on
+        //this theme renders near-white on the station's own panel colour - it read as a disabled control, and in the
+        //live frames it was simply not legible. Quietness comes from size, italic and the glyph, not from faded text.
+        final java.util.List<javax.swing.JLabel> words = new java.util.ArrayList<>();
+        collectLabelsOfType(standIn.getComponent(), words);
+        Assertions.assertThat(Integer.valueOf(words.size())).as("the name and the caption are both text labels")
+                .isGreaterThanOrEqualTo(Integer.valueOf(2));
+        for (final javax.swing.JLabel word : words) {
+            Assertions.assertThat(word.getForeground())
+                    .as("[" + word.getText() + "] is drawn in the theme's text colour, not a faded one")
+                    .isEqualTo(javax.swing.UIManager.getColor("Label.foreground"));
+        }
     }
 
     private void collectText(final java.awt.Container container, final java.util.List<String> into) {
@@ -819,6 +832,18 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             }
             if (c instanceof java.awt.Container) {
                 collectLabels((java.awt.Container) c, into);
+            }
+        }
+    }
+
+    private void collectLabelsOfType(final java.awt.Container container,
+            final java.util.List<javax.swing.JLabel> into) {
+        for (final java.awt.Component c : container.getComponents()) {
+            if (c instanceof javax.swing.JLabel && ((javax.swing.JLabel) c).getIcon() == null) {
+                into.add((javax.swing.JLabel) c);
+            }
+            if (c instanceof java.awt.Container) {
+                collectLabelsOfType((java.awt.Container) c, into);
             }
         }
     }
