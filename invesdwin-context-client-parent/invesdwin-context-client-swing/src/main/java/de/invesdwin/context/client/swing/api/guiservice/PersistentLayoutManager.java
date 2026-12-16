@@ -160,8 +160,9 @@ public class PersistentLayoutManager {
      * window happens to be: measured live 2026-12-16, the refusal of a named save was not visible at all because the
      * broker's window covered the centre. Parent to the window the user is looking at, fall back to a visible frame,
      * and only then to no parent - dropping the message is worse than placing it badly.
+     * <p>
+     * Shared by every layout dialog: a parent-less one is centred on the screen, not on the application.
      */
-    /** Shared by every layout dialog: a parent-less one is centred on the screen, not on the application. */
     public static Component dialogParent() {
         final Window focused = KeyboardFocusManager.getCurrentKeyboardFocusManager().getFocusedWindow();
         if (focused != null && focused.isShowing()) {
@@ -423,8 +424,7 @@ public class PersistentLayoutManager {
      * days later, and a half-written document is then a torn-down UI with nothing to put back.
      *
      * @return whether the target now holds a complete document
-     */
-    /**
+     * <p>
      * The one writer shape, public because every route into a save has to take it: exit hook, Ctrl+S, the periodic
      * pass, the teardown hook, a named save. A writer that skips it can leave the user's file missing or half written.
      */

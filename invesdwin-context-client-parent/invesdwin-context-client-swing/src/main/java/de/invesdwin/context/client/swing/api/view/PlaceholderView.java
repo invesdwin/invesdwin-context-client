@@ -138,11 +138,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * {@code pending:orderDetails} becomes {@code Order Details}: the prefix is an internal marker; {@code :},
-     * {@code -}, {@code _}, {@code .} and a space are separators; and a camel-case boundary is a word. Public because
-     * that transformation is exactly what a cell has to pin, and the cells live in another package.
-     */
-    /**
      * The tab icon: the same quiet glyph, at tab scale. The framework draws this from {@code view.getIcon()} when it
      * builds the dockable, and the resource-bundle route it would otherwise use ({@code View.icon}) is as unused here
      * as {@code View.description} is, so this is the only way a stand-in can look different from a real tab.
@@ -172,6 +167,12 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         return "Reserved for [" + displayName() + "] - it opens as soon as that view is ready (stand-in id "
                 + placeholderId + ")";
     }
+
+    /**
+     * {@code pending:orderDetails} becomes {@code Order Details}: the prefix is an internal marker; {@code :},
+     * {@code -}, {@code _}, {@code .} and a space are separators; and a camel-case boundary is a word. Public because
+     * that transformation is exactly what a cell has to pin, and the cells live in another package.
+     */
 
     public static String displayName(final String placeholderId) {
         final String stripped = placeholderId.startsWith(STAND_IN_PREFIX)

@@ -118,11 +118,6 @@ public class ContentPane {
     }
 
     /**
-     * Puts every visible view back into the region it was asked for, without closing anything. Deterministic order
-     * on purpose: the split tree the framework builds depends on the order the asks arrive in, so a reset that
-     * iterated a hash map could produce a different arrangement each time.
-     */
-    /**
      * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
      * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
      * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
@@ -291,6 +286,11 @@ public class ContentPane {
         return 5;
     }
 
+    /**
+     * Puts every visible view back into the region it was asked for, without closing anything. Deterministic order
+     * on purpose: the split tree the framework builds depends on the order the asks arrive in, so a reset that
+     * iterated a hash map could produce a different arrangement each time.
+     */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reapplyRegions() {
         //the skeleton first: the framework composes each new ask against the split nodes a previous arrangement left
@@ -362,10 +362,6 @@ public class ContentPane {
     }
 
     /**
-     * ID can either be a dockableUniqueId or a viewId (since dockableUniqueId will inherit viewId if that is
-     * specified).
-     */
-    /**
      * Whether a stand-in is already on screen for a view that is only now becoming available. Matched first by the id
      * bridge the declaration routes use ({@code PlaceholderView.STAND_IN_PREFIX + the application's view id}), then by
      * the region it would take - those are the only two identification rules that exist, because a real view's dockable
@@ -392,6 +388,11 @@ public class ContentPane {
         }
         return false;
     }
+
+    /**
+     * ID can either be a dockableUniqueId or a viewId (since dockableUniqueId will inherit viewId if that is
+     * specified).
+     */
 
     public AView<?, ?> findView(final String id) {
         if (id == null) {
