@@ -820,14 +820,12 @@ public class PersistentLayoutManager {
     }
 
     /**
-     * Where this installation keeps its layout. Static because the menu factory, the startup hook and the reset path all
-     * need the same answer, and an unexposed path is how a feature ends up with no entry point.
-     */
-    /**
      * Where this installation keeps its layout, or null when there is no installation to keep it in (no design-time
      * application yet). The null is deliberate: {@code new File(null, name)} is a CURRENT-DIRECTORY path, so a suite or
      * a headless caller would write {@code layout.xml} into whatever folder the process happens to start in - invisible
      * to the user and invisible to the next start of the application.
+     * Static because the menu factory, the startup hook and the reset path all need the same answer, and an unexposed
+     * path is how a feature ends up with no entry point.
      */
     public static File getLayoutFile() {
         return newLayoutFile(RichApplicationProperties.getStorageDirectory());
