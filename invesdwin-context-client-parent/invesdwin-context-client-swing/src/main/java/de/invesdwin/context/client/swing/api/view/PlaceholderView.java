@@ -29,15 +29,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
      */
     public static final String STAND_IN_PREFIX = "pending:";
 
-    /**
-     * The one spelling of a stand-in id. A declaration writes it and the arrival side reads it, so neither end composes
-     * the prefix by hand - a literal "pending:" in an application is a bridge that breaks the moment this constant
-     * moves, and it silently stops adopting rather than failing.
-     */
-    public static String standInId(final String standInKey) {
-        return STAND_IN_PREFIX + standInKey;
-    }
-
     private static final String CAPTION_TEXT = "waiting for this view";
     private static final int BORDER_PX = 12;
     private static final int PAD_PX = 14;
@@ -51,6 +42,15 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
     public PlaceholderView(final String placeholderId) {
         this.placeholderId = placeholderId;
+    }
+
+    /**
+     * The one spelling of a stand-in id. A declaration writes it and the arrival side reads it, so neither end composes
+     * the prefix by hand - a literal "pending:" in an application is a bridge that breaks silently when this constant
+     * moves: the space is still declared, it simply stops matching.
+     */
+    public static String standInId(final String standInKey) {
+        return STAND_IN_PREFIX + standInKey;
     }
 
     @Override
