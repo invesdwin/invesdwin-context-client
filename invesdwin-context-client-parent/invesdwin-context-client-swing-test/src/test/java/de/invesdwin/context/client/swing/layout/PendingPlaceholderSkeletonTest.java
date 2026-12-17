@@ -92,9 +92,11 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     private static final class StandInKeyTestModelView extends TestModelView {
 
         private final String standInKey;
+        private final String modelId;
 
         private StandInKeyTestModelView(final String modelId, final String standInKey) {
             super(new TestModel(modelId));
+            this.modelId = modelId;
             this.standInKey = standInKey;
         }
 
