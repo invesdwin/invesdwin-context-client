@@ -23,7 +23,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
     /**
      * The id prefix every stand-in declaration in this stack uses - the application's static
-     * {@code getPreliminaryRegions()} and the trading app's dynamic pending-view declaration. It is a shared constant
+     * {@code IRichApplication.getPendingRegions()} and the trading app's dynamic pending-view declaration. It is a shared constant
      * because the read side has to recognise those ids without knowing which route declared them: a saved layout keeps
      * the records of stand-ins the real views displaced, and no real view can ever answer to a prefixed id.
      */

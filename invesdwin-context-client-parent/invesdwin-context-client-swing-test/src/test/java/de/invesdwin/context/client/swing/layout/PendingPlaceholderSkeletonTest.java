@@ -575,7 +575,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
-     * The half the first version of the refusal missed. It was fed from {@code getPreliminaryRegions()}, which only
+     * The half the first version of the refusal missed. It was fed from {@code getPendingRegions()} (then named {@code getPreliminaryRegions()}), which only
      * one application in this stack overrides - the trading app declares its stand-ins dynamically
      * ({@code TradingPendingRegionSkeleton} -> {@code preparePlaceholders}), and those ids therefore never reach the
      * restore call as a declared set. Refusing by the shared {@code pending:} prefix covers both routes; this cell
