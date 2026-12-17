@@ -16,8 +16,6 @@ import de.invesdwin.context.client.swing.api.IRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
-import de.invesdwin.context.client.swing.api.hook.RichApplicationHookSupport;
-import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.StandaloneDockable;
 import de.invesdwin.context.client.swing.frame.menu.MenuBarView;
@@ -77,8 +75,18 @@ public class RichApplicationStartupHook implements IStartupHook {
                 if (delegate.isSaveRestorePersistentLayout()) {
                     configurePersistentLayout(application);
                 }
+                //a first start has no saved file to name the regions, so the application declares them instead - this
+                //is the difference between an early frame with a preview and an early frame that is just empty
+                persistentLayoutManager.prepareSkeletonIfAreaIsFree(delegate.getPreliminaryRegions());
 
                 setupFrame(application);
+
+                if (frameVisibilityFor(delegate.isShowMainFrameDuringStartup(),
+                        delegate.isHideMainFrameOnStartup()) == FrameVisibility.DURING_STARTUP) {
+                    //the skeleton (placeholders plus the status bar) is on the frame at this point, so the user sees
+                    //what is being waited for instead of a splash that disappears into nothing
+                    application.showMainFrame();
+                }
             }
         });
 
@@ -96,7 +104,8 @@ public class RichApplicationStartupHook implements IStartupHook {
                             if (!delegate.isKeepSplashVisible()) {
                                 ConfiguredSplashScreen.INSTANCE.dispose();
                             }
-                            if (!delegate.isHideMainFrameOnStartup()) {
+                            if (frameVisibilityFor(delegate.isShowMainFrameDuringStartup(),
+                                    delegate.isHideMainFrameOnStartup()) == FrameVisibility.AFTER_STARTUP) {
                                 application.showMainFrame();
                             }
                         }
@@ -106,20 +115,43 @@ public class RichApplicationStartupHook implements IStartupHook {
         });
     }
 
+    /**
+     * When the main frame is shown. A decision over the two delegate flags rather than two independent ifs, because the
+     * interaction between them IS the behaviour: an application may want the frame hidden until a view opens (the old
+     * blocking design), shown once startup hooks are done, or shown immediately with a placeholder skeleton. The early
+     * flag wins: {@code showMainFrame()} returns when the frame is already visible, so the late path has nothing to
+     * undo.
+     */
+    enum FrameVisibility {
+        DURING_STARTUP, AFTER_STARTUP, UNTIL_A_VIEW_OPENS
+    }
+
+    static FrameVisibility frameVisibilityFor(final boolean showMainFrameDuringStartup,
+            final boolean hideMainFrameOnStartup) {
+        if (showMainFrameDuringStartup) {
+            return FrameVisibility.DURING_STARTUP;
+        }
+        if (hideMainFrameOnStartup) {
+            return FrameVisibility.UNTIL_A_VIEW_OPENS;
+        }
+        return FrameVisibility.AFTER_STARTUP;
+    }
+
     private void configurePersistentLayout(final DelegateRichApplication application) {
-        final File layoutFile = new File(RichApplicationProperties.getStorageDirectory(),
-                PersistentLayoutManager.LAYOUT_FILE_NAME);
-        if (!layoutFile.exists()) {
+        final File layoutFile = PersistentLayoutManager.getLayoutFile();
+        if (layoutFile == null) {
+            //installAutoSave logs its own refusal; nothing here may dereference a null file
             return;
         }
-        persistentLayoutManager.restoreLayout(layoutFile);
-        RichApplicationHookManager.register(new RichApplicationHookSupport() {
-            @Override
-            public void hideMainFrameDone() {
-                //save layout on close
-                persistentLayoutManager.saveLayout(layoutFile);
-            }
-        });
+        //the hook first and unconditionally: a first session has no file to restore, and returning early there used to
+        //skip the hook too, so that session never saved the arrangement its user had just built
+        persistentLayoutManager.installAutoSave(layoutFile);
+        if (layoutFile.exists()) {
+            //the application's own stand-in ids travel with the file: a saved layout keeps the records of
+            //stand-ins the real views displaced, and those ids can never be answered by a real view
+            persistentLayoutManager.restoreLayout(layoutFile,
+                    delegate.getPreliminaryRegions().keySet());
+        }
     }
 
     private void setupFrame(final DelegateRichApplication application) {

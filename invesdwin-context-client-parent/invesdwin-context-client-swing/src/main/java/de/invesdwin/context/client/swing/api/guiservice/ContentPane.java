@@ -3,6 +3,7 @@ package de.invesdwin.context.client.swing.api.guiservice;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
@@ -13,10 +14,14 @@ import bibliothek.gui.dock.common.SingleCDockable;
 import bibliothek.gui.dock.common.intern.CDockable;
 import de.invesdwin.aspects.annotation.EventDispatchThread;
 import de.invesdwin.aspects.annotation.EventDispatchThread.InvocationType;
+import de.invesdwin.context.client.swing.frame.content.ContentPaneDockable;
+import de.invesdwin.context.client.swing.frame.content.IReusingWorkingAreaLocation;
 import de.invesdwin.context.client.swing.api.view.AModel;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
+import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
+import de.invesdwin.context.log.Log;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.collections.loadingcache.ALoadingCache;
@@ -28,6 +33,8 @@ import jakarta.inject.Inject;
 
 @ThreadSafe
 public class ContentPane {
+
+    private static final Log LOG = new Log(ContentPane.class);
 
     @GuardedBy("@EventDispatchThread")
     private final Map<String, AView<?, ?>> id_visibleView = ILockCollectionFactory.getInstance(false).newMap();
@@ -42,6 +49,14 @@ public class ContentPane {
 
     @Inject
     private de.invesdwin.context.client.swing.frame.content.ContentPaneView contentPaneView;
+
+    /**
+     * Whether this session declared its own first-start stand-ins (see {@link #enterSkeletonMode()}).
+     */
+    @GuardedBy("@EventDispatchThread")
+    private boolean skeletonMode;
+    @GuardedBy("@EventDispatchThread")
+    private boolean regionsReapplyQueued;
 
     /**
      * Throws an exception if the View has not been added yet.
@@ -92,12 +107,224 @@ public class ContentPane {
 
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reset() {
+        //the repair licence is tied to stand-ins that no longer exist once the content area is torn down: leaving it
+        //set would let a later displacement flatten an arrangement that has nothing to do with the skeleton
+        skeletonMode = false;
+        regionsReapplyQueued = false;
         final List<AView<?, ?>> viewsCopy = new ArrayList<>(id_visibleView.values());
         for (final AView<?, ?> view : viewsCopy) {
             removeView(view);
         }
     }
 
+    /**
+     * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
+     * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
+     * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
+     * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to is adopted instead
+     * and never reaches this path.
+     */
+    private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
+        if (view instanceof PlaceholderView) {
+            return 0;
+        }
+        int displaced = 0;
+        for (final AView<?, ?> candidate : new ArrayList<>(id_visibleView.values())) {
+            if (!(candidate instanceof PlaceholderView)) {
+                continue;
+            }
+            final IDockable candidateDockable = candidate.getDockable();
+            if (candidateDockable instanceof ContentPaneDockable
+                    && ((ContentPaneDockable) candidateDockable).getLocation() == location) {
+                removeView(candidate);
+                displaced++;
+            }
+        }
+        return displaced;
+    }
+
+    /**
+     * Drops every stand-in still open in the content area and answers how many went. Called by the restore path when a
+     * running session applies a layout: the file names slots for views that session may never open, and a placeholder
+     * that stays open blocks the pending-placeholder guard, so the arrangement the user just applied would never reach
+     * disk again. A start that has not seen its views yet keeps them - that is what the placeholder pass is for.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public int removeOpenPlaceholders() {
+        int dropped = 0;
+        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
+            if (view instanceof PlaceholderView) {
+                removeView(view);
+                dropped++;
+            }
+        }
+        return dropped;
+    }
+
+/**
+     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public boolean hasOpenViews() {
+        return !id_visibleView.isEmpty();
+    }
+
+    /**
+     * The ids of the open views that are only standing in for a view that has not arrived yet; A layout written while
+     * these are open would record the skeleton instead of the arrangement the user has once everything loaded.
+     */
+    //the map it reads is not thread-safe, and two writers now ask from their own threads (the periodic pass, the
+    //teardown hook), so the hop is the point - on the EDT this is a direct call
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public Set<String> getOpenPlaceholderIds() {
+        final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        for (final AView<?, ?> view : id_visibleView.values()) {
+            if (view instanceof PlaceholderView) {
+                ids.add(view.getId());
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * Called by {@code PersistentLayoutManager.preparePlaceholders} when an application declares stand-ins of its own.
+     * It is what licenses {@link #reapplyRegionsIfSkeletonMode()}, and the condition is the whole safety of that
+     * repair: a session that restored a saved arrangement, or that is asked to declare stand-ins once its views are
+     * already on screen, has real geometry that the repair would flatten back to the enum's programmed ratios
+     * ({@code WorkingAreaLocation} RATIO_EAST 0.3 / RATIO_SOUTH 0.3). So the licence is granted only while the content
+     * area is genuinely free, and it is withdrawn the moment the stand-ins it was armed for are gone.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void enterSkeletonMode() {
+        if (hasOpenViews()) {
+            LOG.info("Not licensing the region repair: the content area already has [%s] views open - re-applying the"
+                    + " programmed regions would discard the arrangement on screen.",
+                    Integer.valueOf(id_visibleView.size()));
+            return;
+        }
+        skeletonMode = true;
+    }
+
+    /**
+     * Whether this session currently holds the repair licence. Public for the cells: the two bounds of that licence
+     * (never on a restored session, never after its stand-ins are gone) have no geometric signature in the fixture -
+     * the same regions come out either way - so this is what can honestly be asserted.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public boolean isSkeletonMode() {
+        return skeletonMode;
+    }
+
+    /**
+     * A stand-in a real view displaces leaves the region structure broken: the centre leaf takes the full width and the
+     * other regions fall to a tab-height strip. Measured, not inferred - after one displacement per region, centre
+     * 1006x232 and the other two 1006x180, where the same three views placed without stand-ins measure 700x445,
+     * 296x445 and 1006x180; the same sequence with one re-apply at the end measures exactly the no-stand-in numbers.
+     * Ordering the calls the other way round (place first, then remove) changes nothing.
+     * <p>
+     * It fires once per declaration batch - when the last stand-in of that batch is displaced - and then withdraws the
+     * licence, so a live start pays one station re-deploy rather than one per arriving view, and nothing the user did
+     * after the preview completed can be reset by it.
+     */
+    private void reapplyRegionsIfSkeletonMode() {
+        if (!skeletonMode) {
+            return;
+        }
+        if (!getOpenPlaceholderIds().isEmpty()) {
+            //wait for the last stand-in of the batch: the arrangement is not complete mid-start anyway, and repairing
+            //per arrival would re-deploy the station once per view
+            return;
+        }
+        //the licence lives exactly as long as the stand-ins it was armed for. A view the user opens minutes into a
+        //session must not reset the dividers they have moved in the meantime.
+        skeletonMode = false;
+        if (regionsReapplyQueued) {
+            return;
+        }
+        regionsReapplyQueued = true;
+        EventDispatchThreadUtil.invokeLater(() -> {
+            regionsReapplyQueued = false;
+            //the marker a live run reads to tell a previewed session from a restored one: a restored session never
+            //arms the licence, so this line is absent there. Without it the distinction is only visible geometrically.
+            LOG.info("Re-applying the programmed regions: the stand-in batch has drained and [%s] views are now in"
+                    + " place.", Integer.valueOf(id_visibleView.size()));
+            reapplyRegions();
+        });
+    }
+
+    /**
+     * The order in which region asks must be issued for the working area to compose the intended layout: the centre
+     * first, then the side columns, then the full-width strips.
+     */
+    private static int regionRank(final AView<?, ?> view) {
+        final IDockable dockable = view.getDockable();
+        if (!(dockable instanceof ContentPaneDockable)) {
+            return Integer.MAX_VALUE;
+        }
+        final IWorkingAreaLocation location = ((ContentPaneDockable) dockable).getLocation();
+        if (location == null) {
+            return Integer.MAX_VALUE;
+        }
+        //the enum prints as "Center"/"East"/…, so the comparison is case-insensitive; a location from another
+        //implementation still ranks by the same words rather than silently all landing in one bucket
+        final String name = String.valueOf(location).toUpperCase(java.util.Locale.ROOT);
+        if (name.contains("CENT")) {
+            return 0;
+        }
+        if (name.contains("WEST")) {
+            return 1;
+        }
+        if (name.contains("EAST")) {
+            return 2;
+        }
+        if (name.contains("NORTH")) {
+            return 3;
+        }
+        if (name.contains("SOUTH")) {
+            return 4;
+        }
+        return 5;
+    }
+
+    /**
+     * Puts every visible view back into the region it was asked for, without closing anything. Deterministic order
+     * on purpose: the split tree the framework builds depends on the order the asks arrive in, so a reset that
+     * iterated a hash map could produce a different arrangement each time.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void reapplyRegions() {
+        //the skeleton first: the framework composes each new ask against the split nodes a previous arrangement left
+        //behind, and those leftovers are what turn a region ask into a full-width row (see ContentPaneView.clearRegions)
+        contentPaneView.clearRegions();
+        final List<AView<?, ?>> views = new ArrayList<>(id_visibleView.values());
+        //region order first, id only as the tie-break: the split tree the framework builds depends on the order the
+        //asks arrive in, and sorting purely by dockable id made the repaired geometry depend on the names the views
+        //happen to have (measured: with ids that put South and East ahead of Centre alphabetically, an id-sorted
+        //re-apply leaves the layout collapsed at 1006x232 / 1006x180 / 1006x180 instead of 700x445 / 296x445 /
+        //1006x180 - the baseline it is supposed to restore)
+        views.sort((a, b) -> {
+            final int rankA = regionRank(a);
+            final int rankB = regionRank(b);
+            if (rankA != rankB) {
+                return Integer.compare(rankA, rankB);
+            }
+            return a.getDockableUniqueId().compareTo(b.getDockableUniqueId());
+        });
+        for (final AView<?, ?> view : views) {
+            final IDockable dockable = view.getDockable();
+            if (!(dockable instanceof ContentPaneDockable)) {
+                continue;
+            }
+            final ContentPaneDockable contentDockable = (ContentPaneDockable) dockable;
+            final IWorkingAreaLocation location = contentDockable.getLocation();
+            if (location instanceof IReusingWorkingAreaLocation) {
+                ((IReusingWorkingAreaLocation) location).setLocation(contentDockable,
+                        contentPaneView.getWorkingArea());
+            }
+            //clearRegions dropped the dockable from the station's tree, so showing it again is part of re-applying
+            contentDockable.setVisible(true);
+        }
+    }
     public void showMainFrame() {
         final de.invesdwin.context.client.swing.frame.app.DelegateRichApplication application = (de.invesdwin.context.client.swing.frame.app.DelegateRichApplication) Application
                 .getInstance();
@@ -135,9 +362,38 @@ public class ContentPane {
     }
 
     /**
+     * Whether a stand-in is already on screen for a view that is only now becoming available. Matched first by the id
+     * bridge the declaration routes use ({@code PlaceholderView.STAND_IN_PREFIX + the application's view id}), then by
+     * the region it would take - those are the only two identification rules that exist, because a real view's dockable
+     * id is a model-derived composite and never equals a stand-in id. A null {@code standInId} asks by region only -
+     * that is the chart case, where the name is per-chart configuration and identifies nothing.
+     * <p>
+     * Annotated on purpose: the map it reads is explicitly not thread-safe and the plain {@code findView} answers on
+     * the caller's thread. A registration site is rarely the EDT, so the hop is the point.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public boolean hasStandInFor(final String standInId, final IWorkingAreaLocation location) {
+        if (standInId != null && id_visibleView.get(standInId) instanceof PlaceholderView) {
+            return true;
+        }
+        for (final AView<?, ?> candidate : id_visibleView.values()) {
+            if (!(candidate instanceof PlaceholderView)) {
+                continue;
+            }
+            final IDockable dockable = candidate.getDockable();
+            if (dockable instanceof ContentPaneDockable
+                    && ((ContentPaneDockable) dockable).getLocation() == location) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * ID can either be a dockableUniqueId or a viewId (since dockableUniqueId will inherit viewId if that is
      * specified).
      */
+
     public AView<?, ?> findView(final String id) {
         if (id == null) {
             return null;
@@ -215,11 +471,19 @@ public class ContentPane {
                     dockable.requestFocus();
                     returnView = view;
                 } else {
+                    final int displaced = removeRegionPlaceholders(location, view);
                     addView(view, location);
+                    if (displaced > 0) {
+                        reapplyRegionsIfSkeletonMode();
+                    }
                     returnView = view;
                 }
             } else {
+                final int displaced = removeRegionPlaceholders(location, view);
                 addView(view, location);
+                if (displaced > 0) {
+                    reapplyRegionsIfSkeletonMode();
+                }
                 returnView = view;
             }
         }
@@ -313,6 +577,14 @@ public class ContentPane {
 
         final AView<?, ?> focusedView = id_visibleView.get(focusedDockable.getUniqueId());
         return focusedView;
+    }
+
+    /**
+     * The secondary index of open views by class. Package-visible for the cells: whether an adopted placeholder leaves
+     * it is an invariant nothing else here exposes, and the probe that settled it is recorded in the lane's note.
+     */
+    Map<String, AView<?, ?>> openViewsByClass(final Class<?> viewClass) {
+        return class_id_visibleView.get(viewClass);
     }
 
     private AView<?, ?> findViewWithEqualModel(final AView<?, ?> view) {
