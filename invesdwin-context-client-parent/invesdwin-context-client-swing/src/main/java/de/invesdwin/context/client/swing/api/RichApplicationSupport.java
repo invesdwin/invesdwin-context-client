@@ -36,6 +36,11 @@ public class RichApplicationSupport implements IRichApplication {
     }
 
     @Override
+    public boolean isShowMainFrameDuringStartup() {
+        return false;
+    }
+
+    @Override
     public boolean isKeepSplashVisible() {
         return false;
     }

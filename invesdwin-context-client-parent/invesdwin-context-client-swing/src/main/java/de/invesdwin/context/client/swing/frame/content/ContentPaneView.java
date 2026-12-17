@@ -3,8 +3,6 @@ package de.invesdwin.context.client.swing.frame.content;
 import java.awt.GridLayout;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
-import java.io.File;
-import java.io.IOException;
 
 import javax.annotation.concurrent.NotThreadSafe;
 import javax.swing.JFrame;
@@ -21,15 +19,17 @@ import bibliothek.gui.dock.common.mode.ExtendedMode;
 import bibliothek.gui.dock.control.focus.DefaultFocusRequest;
 import bibliothek.gui.dock.event.DockableFocusEvent;
 import bibliothek.gui.dock.event.DockableFocusListener;
+import de.invesdwin.aspects.annotation.EventDispatchThread;
+import de.invesdwin.aspects.annotation.EventDispatchThread.InvocationType;
 import de.invesdwin.context.client.swing.api.IRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
-import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.app.DelegateRichApplication;
 import de.invesdwin.context.client.swing.util.Views;
+import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import de.invesdwin.util.swing.listener.KeyListenerSupport;
@@ -87,12 +87,7 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
                 }
 
                 if (e.isControlDown() && e.getKeyCode() == KeyEvent.VK_S) {
-                    try {
-                        final File storageDirectory = RichApplicationProperties.getStorageDirectory();
-                        control.writeXML(new File(storageDirectory, PersistentLayoutManager.LAYOUT_FILE_NAME));
-                    } catch (final IOException e1) {
-                        //TODO: Log only in console or LogViewer ?
-                    }
+                    handSaveLayout();
                 }
             }
         });
@@ -241,6 +236,49 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
 
     public CWorkingArea getWorkingArea() {
         return workingArea;
+    }
+
+    /**
+     * Ctrl+S. Extracted from the key dispatcher so the choice of writer is reachable from a cell - the dispatcher is an
+     * anonymous listener only the framework calls, so without this seam nothing pins which writer a hand save uses.
+     * <p>
+     * It goes through the manager's one writer shape, exactly like the auto-save and the periodic pass do:
+     * that is the one writer that refuses to persist a skeleton while placeholders are still open and that leaves a log
+     * line either way. The version this replaces wrote the file itself and swallowed the failure in an empty catch, so
+     * "nothing happened" was indistinguishable from "saved" and a hand save during the early UI could persist the
+     * stand-ins over the user's arrangement.
+     */
+    public void handSaveLayout() {
+        final PersistentLayoutManager layoutManager = GuiService.get().getPersistentLayoutManager();
+        if (layoutManager != null) {
+            //Deliberately no dialog here, unlike the menu verbs: Ctrl+S is reachable from a key handler that the
+            //module's own cells drive, and a modal refusal turned the suite fork into a hang (measured 2026-12-16).
+            //The publish path already logs the refusal and its reason, which is what a hand save answers with.
+            layoutManager.saveLayoutAtomically(PersistentLayoutManager.getLayoutFile(), "the hand save (Ctrl+S)");
+        } else {
+            Err.process(new IllegalStateException("Ctrl+S: this application has no PersistentLayoutManager - the"
+                    + " hand save has nowhere to write"));
+        }
+    }
+
+    /**
+     * Returns the working area to an empty skeleton: every split node an earlier arrangement created is dropped, while
+     * the dockables themselves stay registered with the control.
+     * <p>
+     * Without this, a reset re-places the views into the tree the previous arrangement left behind, and the framework
+     * composes the new asks against those leftovers. Measured on this box at a 1600x900 frame: centre, east and south
+     * asked on a fresh tree come out 1104x573, 468x573 and 1582x228 - the BorderLayout-like arrangement the regions
+     * promise - while the same three asks after the first three views were only closed produce three full-width rows
+     * (1582x401, 1582x270, 1582x98), because the new centre ask wrapped a fresh node around the leftover subtree at the
+     * top of the tree. That is the mechanism behind "the layout only works with tweaks in the order the UIs open".
+     * <p>
+     * {@code deploy} with an empty grid is the primitive: it replaces the station's tree. Deliberately not
+     * {@code CControl.removeStation} (which unregisters the dockables, so the next setVisible fails with "This CDockable
+     * does not know its CControl") and deliberately not an empty perspective (which leaves every view at 0x0).
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void clearRegions() {
+        workingArea.deploy(new CGrid(control));
     }
 
     public FDate getLastMouseClickTimeMillis() {
