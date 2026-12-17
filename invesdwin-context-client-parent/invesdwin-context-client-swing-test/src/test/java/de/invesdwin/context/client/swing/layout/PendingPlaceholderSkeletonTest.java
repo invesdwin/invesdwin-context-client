@@ -39,12 +39,14 @@ import jakarta.inject.Inject;
  * whole of initialisation - which is what made the early-UI idea look wrong in the first place, since the frame with
  * nothing in it tells the user less than the splash screen did.
  * <p>
- * The binding rule is a name. A stand-in's id is {@code PlaceholderView.standInId(key)}, and a real view is adopted
- * into that place by {@code AView.replaceView} when it matches - either because its {@code getId()} is that id, or,
- * for the views a product builds lazily (whose dockable id is a model-derived composite that cannot be known before
- * the view exists), because it announces the {@code AView.getStandInKey()} the declaration used. A view that
- * announces neither gets a generated id and displaces its region's stand-ins instead - asserted both ways below,
- * because the two paths look the same in a run log when one of them is missing.
+ * Two binding rules, and both are pinned here. A restored layout pre-creates a stand-in per id the file recorded, and
+ * a real view whose {@code getId()} equals it is ADOPTED into that place by {@code AView.replaceView} - the two names
+ * agree, so the identity carries over. A first-start declaration has no id to agree with (a product's view ids are
+ * model-derived composites that cannot be known before the view exists); there the view announces
+ * {@code AView.getStandInKey()}, and the stand-in reserved under that name is DISPLACED - closed, with the view added
+ * under its own id - because adopting would move the view under the prefixed id and the next restore would refuse it.
+ * A view that announces neither keeps the region rule. In a run log a bridge that is missing and a preview that never
+ * matched look identical, which is why each path gets its own cell.
  */
 @NotThreadSafe
 public class PendingPlaceholderSkeletonTest extends ATest {
@@ -98,7 +100,9 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
         @Override
         public String getId() {
-            return null;
+            //a composite, exactly as a product builds one: it can never equal the name the application reserved, which
+            //is the whole reason the key bridge exists. Non-blank because a persistent layout needs a stable id.
+            return getClass().getSimpleName() + " - " + getModel().getClass().getSimpleName() + " - " + modelId;
         }
 
         @Override
@@ -288,13 +292,12 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     /**
      * The arrival half of the bridge, and the reason it exists. Two spaces are reserved in one region; the view that
-     * arrives announces the key of one of them and has no dockable id of its own, so it must ADOPT that space - and the
-     * stand-in waiting for the other view must still be standing in afterwards. Without the key lookup the arriving view
-     * matches nothing, and the region rule then wipes BOTH: that is how a per-chart preview lost its sibling charts'
-     * spaces the moment the first chart opened.
+     * arrives announces the key of one of them, so that stand-in gives way to it - and the stand-in waiting for the
+     * other view must still be standing in afterwards. Without the key lookup the arriving view matches nothing and the
+     * region rule wipes BOTH: that is how a per-chart preview lost its sibling charts the moment the first chart opened.
      */
     @Test
-    public void aViewAnnouncingItsStandInKeyAdoptsItsSpaceWithoutWipingItsSiblings() throws Exception {
+    public void aViewAnnouncingItsStandInKeyDisplacesOnlyItsOwnSpace() throws Exception {
         startFromAnEmptyStation();
         final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
                 List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000),
@@ -303,25 +306,70 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                 PlaceholderView.standInId("Position Manager"), PlaceholderView.standInId("Trade Alerts"));
         final AView<?, ?> standIn = view(PlaceholderView.standInId("Position Manager"));
         Assertions.assertThat(standIn).as("the stand-in is on screen before the view arrives").isNotNull();
-        final String asPlaceholder = EventDispatchThreadUtil.invokeAndWait(
-                () -> standIn.getDockable().getComponent().getWidth() + "x"
-                        + standIn.getDockable().getComponent().getHeight());
 
         final StandInKeyTestModelView arriving = new StandInKeyTestModelView("model:pm", "Position Manager");
-        //it asks North: adopting has to beat the location the caller asked for, exactly as the id route does
-        contentPane.showView(arriving, WorkingAreaLocation.North, false);
+        contentPane.showView(arriving, WorkingAreaLocation.South, false);
 
         Assertions.assertThat(Boolean.valueOf(contentPane.containsView(arriving))).as("the view is open").isTrue();
         Assertions.assertThat(view(PlaceholderView.standInId("Position Manager")))
                 .as("its own stand-in is closed, not merely hidden").isNull();
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                .as("the sibling stand-in survives the adoption")
+                .as("the sibling stand-in survives the arrival")
                 .containsExactly(PlaceholderView.standInId("Trade Alerts"));
-        final String asView = EventDispatchThreadUtil.invokeAndWait(
-                () -> arriving.getDockable().getComponent().getWidth() + "x"
-                        + arriving.getDockable().getComponent().getHeight());
-        Assertions.assertThat(area(asView)).as("the stand-in stood at" + asPlaceholder + ", the view is at" + asView)
-                .isCloseTo(area(asPlaceholder), org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+        //geometry read against the sibling, not against a pixel budget: the arriving view and the stand-in that is
+        //still waiting share one leaf, so they have the same bounds. That is the proof the view landed where its space
+        //was reserved rather than somewhere else in the frame.
+        final Map<String, String> bounds = DockingTestMeasurements.sizesOf(view(
+                PlaceholderView.standInId("Trade Alerts")), arriving);
+        Assertions.assertThat(bounds).as("both dockables measured").hasSize(2);
+        final int[] sibling = DockingTestMeasurements.parse(bounds.get(PlaceholderView.standInId("Trade Alerts")));
+        final int[] mine = DockingTestMeasurements.parse(bounds.get(arriving.getId()));
+        Assertions.assertThat(mine[0]).as("one leaf, same width" + DockingTestMeasurements.describe(bounds))
+                .isCloseTo(sibling[0], org.assertj.core.api.Assertions.within(1));
+        Assertions.assertThat(mine[1]).as("one leaf, same height" + DockingTestMeasurements.describe(bounds))
+                .isCloseTo(sibling[1], org.assertj.core.api.Assertions.within(1));
+        //the identity law, stated where it is decided: the view is still itself in the tree
+        Assertions.assertThat(arriving.getDockableUniqueId())
+                .as("displacement keeps the arriving view's own dockable id - adopt the stand-in's id instead and the"
+                        + " layout file records a prefixed name that the next restore refuses as a ghost")
+                .isEqualTo(arriving.getId());
+    }
+
+    /**
+     * The consequence of that identity rule, end to end: the view that displaced a reserved space is saved under its
+     * own name, and the next start restores that slot - while the stand-in it displaced stays refused, which is the
+     * ghost rule still doing its job.
+     */
+    @Test
+    public void aViewThatDisplacedItsStandInIsStillRestoredAsARealSlot() throws Exception {
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000))));
+        final StandInKeyTestModelView arriving = new StandInKeyTestModelView("model:roundtrip", "Position Manager");
+        contentPane.showView(arriving, WorkingAreaLocation.South, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the reserved space is filled").isEmpty();
+
+        final File layoutFile = File.createTempFile("client-swing-bridge-roundtrip", ".xml");
+        Assertions.assertThat(layoutFile.delete()).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(layoutFile.exists()).as("a session with nothing pending does write").isTrue();
+            Assertions.assertThat(Files.readFileToString(layoutFile)).contains(arriving.getId());
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile,
+                    PersistentLayoutManager.standInIdsOf(
+                            List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South)))));
+            final AView<?, ?> restored = view(arriving.getId());
+            Assertions.assertThat(restored).as("the view's own id comes back as a reserved slot").isNotNull();
+            Assertions.assertThat(Boolean.valueOf(restored instanceof PlaceholderView))
+                    .as("it is a stand-in waiting for that view, named by the view's id - not by the prefix")
+                    .isTrue();
+            Assertions.assertThat(view(PlaceholderView.standInId("Position Manager")))
+                    .as("the name it displaced never comes back").isNull();
+        } finally {
+            Files.deleteQuietly(layoutFile);
+        }
     }
 
     /**

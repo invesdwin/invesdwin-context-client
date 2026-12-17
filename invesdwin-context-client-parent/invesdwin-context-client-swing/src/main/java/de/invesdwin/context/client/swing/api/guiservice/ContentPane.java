@@ -121,8 +121,9 @@ public class ContentPane {
      * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
      * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
      * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
-     * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to - by its own id or
-     * by the stand-in key it announces, see {@code findStandIn} - is adopted instead and never reaches this path.
+     * {@code PersistentLayoutManager.saveLayout}). A placeholder the arriving view was named for is closed by
+     * {@link #removeStandInFor} instead of dragging the rest of the region down with it, and a placeholder whose id the
+     * arriving view itself carries is adopted and never reaches this path at all.
      */
     private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
         if (view instanceof PlaceholderView) {
@@ -403,13 +404,8 @@ public class ContentPane {
 
     /**
      * The stand-in reserved for this arriving view, if the application declared one. Declaration routes key it by the
-     * application-level name ({@code PlaceholderView.standInId(AView.getStandInKey())}), because a dynamic view's
-     * dockable id is a model-derived composite that cannot be computed before the view exists.
-     * <p>
-     * This is the arrival half of that bridge, and without it a declared space is not adopted but displaced:
-     * {@code removeRegionPlaceholders} drops every stand-in in the arriving view's region, including the siblings that
-     * are still waiting for their own views. A view that announces no key keeps the older behaviour, because then its
-     * region genuinely has nothing to bind against.
+     * application-level name ({@code PlaceholderView.standInId(AView.getStandInKey())}), because a product's view ids
+     * are model-derived composites that cannot be computed before the view exists.
      */
     private AView<?, ?> findStandIn(final AView<?, ?> view) {
         final String standInKey = view.getStandInKey();
@@ -417,6 +413,26 @@ public class ContentPane {
             return null;
         }
         return findView(PlaceholderView.standInId(standInKey));
+    }
+
+    /**
+     * Closes the stand-in reserved for this view and answers how many stand-ins gave way. A view that announces a key
+     * with a space reserved under that name displaces exactly that one - the siblings in the same region are still
+     * waiting for their own views. A view with no key, or whose name nothing was reserved under, falls back to the
+     * region rule: every stand-in in its region gives way, because a leftover placeholder blocks every later save.
+     * <p>
+     * Displacing keeps the arriving view's OWN dockable id, unlike the id route where a restored placeholder and the
+     * real view share a name. That is deliberate and it was learned the hard way: reusing the placeholder's dockable
+     * moves the view under the prefixed id, that id is what the layout file records, and {@code restoreLayout} refuses
+     * prefixed ids as ghosts - so an adopting bridge would cost every such view its saved slot on the next start.
+     */
+    private int removeStandInFor(final AView<?, ?> view, final IWorkingAreaLocation location) {
+        final AView<?, ?> standIn = findStandIn(view);
+        if (standIn instanceof PlaceholderView) {
+            removeView(standIn);
+            return 1;
+        }
+        return removeRegionPlaceholders(location, view);
     }
 
     public <M extends AModel> AView<M, ?> findView(final M model) {
@@ -462,9 +478,6 @@ public class ContentPane {
                 //Find Placeholder-View
                 final String id = view.getId();
                 existingView = findView(id);
-                if (existingView == null) {
-                    existingView = findStandIn(view);
-                }
             }
 
             if (existingView != null) {
@@ -500,7 +513,7 @@ public class ContentPane {
                     returnView = view;
                 }
             } else {
-                final int displaced = removeRegionPlaceholders(location, view);
+                final int displaced = removeStandInFor(view, location);
                 addView(view, location);
                 if (displaced > 0) {
                     reapplyRegionsIfSkeletonMode();
