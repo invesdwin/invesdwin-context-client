@@ -7,9 +7,6 @@ import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -238,9 +235,12 @@ public class PersistentLayoutManager {
             }
             ordered.add(pendingRegion);
         }
-        Collections.sort(ordered);
+        //null comparator = natural order (PendingRegion.compareTo), and the list sort is stable: two regions of
+        //equal priority keep the sequence the application declared them in.
+        ordered.sort(null);
         final Set<String> openStandIns = contentPane.getOpenPlaceholderIds();
-        final Map<String, IWorkingAreaLocation> standIns = new LinkedHashMap<>();
+        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false)
+                .newLinkedMap();
         for (final PendingRegion pendingRegion : ordered) {
             final String standInId = pendingRegion.getStandInId();
             if (openStandIns.contains(standInId)) {
@@ -263,7 +263,7 @@ public class PersistentLayoutManager {
      * the prefix rule stays in the one place that writes it.
      */
     public static Set<String> standInIdsOf(final Iterable<PendingRegion> pendingRegions) {
-        final Set<String> ids = new LinkedHashSet<>();
+        final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
         for (final PendingRegion pendingRegion : pendingRegions) {
             if (pendingRegion != null && pendingRegion.getStandInKey() != null) {
                 ids.add(pendingRegion.getStandInId());
