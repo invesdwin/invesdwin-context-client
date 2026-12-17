@@ -121,8 +121,8 @@ public class ContentPane {
      * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
      * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
      * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
-     * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to is adopted instead
-     * and never reaches this path.
+     * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to - by its own id or
+     * by the stand-in key it announces, see {@code findStandIn} - is adopted instead and never reaches this path.
      */
     private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
         if (view instanceof PlaceholderView) {
@@ -401,6 +401,24 @@ public class ContentPane {
         return id_visibleView.get(id);
     }
 
+    /**
+     * The stand-in reserved for this arriving view, if the application declared one. Declaration routes key it by the
+     * application-level name ({@code PlaceholderView.standInId(AView.getStandInKey())}), because a dynamic view's
+     * dockable id is a model-derived composite that cannot be computed before the view exists.
+     * <p>
+     * This is the arrival half of that bridge, and without it a declared space is not adopted but displaced:
+     * {@code removeRegionPlaceholders} drops every stand-in in the arriving view's region, including the siblings that
+     * are still waiting for their own views. A view that announces no key keeps the older behaviour, because then its
+     * region genuinely has nothing to bind against.
+     */
+    private AView<?, ?> findStandIn(final AView<?, ?> view) {
+        final String standInKey = view.getStandInKey();
+        if (standInKey == null) {
+            return null;
+        }
+        return findView(PlaceholderView.standInId(standInKey));
+    }
+
     public <M extends AModel> AView<M, ?> findView(final M model) {
         for (final AView<?, ?> visibleView : id_visibleView.values()) {
             if (!model.getClass().isAssignableFrom(visibleView.getModel().getClass())) {
@@ -444,6 +462,9 @@ public class ContentPane {
                 //Find Placeholder-View
                 final String id = view.getId();
                 existingView = findView(id);
+                if (existingView == null) {
+                    existingView = findStandIn(view);
+                }
             }
 
             if (existingView != null) {

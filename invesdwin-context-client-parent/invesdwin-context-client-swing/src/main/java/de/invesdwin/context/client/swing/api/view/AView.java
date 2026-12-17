@@ -65,6 +65,21 @@ public abstract class AView<M extends AModel, C extends JComponent> extends AMod
         return null;
     }
 
+    /**
+     * The application-level name this view is reserved a space under. A stand-in is declared as
+     * {@code PlaceholderView.standInId(<this key>)}, so a view that announces its key here ADOPTS the space reserved
+     * for it instead of arriving as an unrelated dockable that wipes every stand-in in its region.
+     * <p>
+     * The default is {@link #getId()}: a view that already carries a stable identity needs nothing new, and a view that
+     * carries none keeps today's behaviour (its region's stand-ins are displaced) rather than silently matching on
+     * something that was never declared. Implementations must return the name as the declaring application spells it -
+     * the model's {@code @Title}, the view's own id constant - not a derived composite.
+     */
+    @Hidden(skip = true)
+    public String getStandInKey() {
+        return getId();
+    }
+
     @Hidden(skip = true)
     public String getDockableUniqueId() {
         synchronized (dockableLock) {

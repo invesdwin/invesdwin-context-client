@@ -7,6 +7,9 @@ import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -181,21 +184,20 @@ public class PersistentLayoutManager {
     /**
      * Puts one placeholder into each region whose view has not arrived yet, and keeps those slots alive. This is the
      * first-start case: with no saved layout there is nothing to restore, and an early frame would otherwise be an
-     * empty grey area for the whole of initialisation. The declaration comes from the application, which knows which
-     * views it will open and into which region - {@code PlaceholderView.getDockableUniqueId()} is the view id, so when
-     * the real view arrives {@code ContentPane.showView} finds it by id and {@code AView.replaceView} adopts the
-     * placeholder's spot in the tree.
+     * empty grey area for the whole of initialisation. The declaration comes from the application
+     * ({@code IRichApplication.getPendingRegions()}), which is the only thing that knows which of its views are still
+     * pending; what the platform owns is what is done with the list - see {@link #declarePendingRegions(Iterable)}.
      *
-     * Prepares the preliminary skeleton, but only when the content area is genuinely free: a session that restored a
+     * Declares the skeleton, but only when the content area is genuinely free: a session that restored a
      * layout already has its placeholders, and a session whose views already opened needs neither. Without that guard
-     * the two sources of stand-ins (a saved layout's ids and the application's static regions) would fight over the
+     * the two sources of stand-ins (a saved layout's ids and the application's declared regions) would fight over the
      * same regions.
      */
-    public void prepareSkeletonIfAreaIsFree(final Map<String, IWorkingAreaLocation> preliminaryRegions) {
-        if (preliminaryRegions.isEmpty()) {
+    public void prepareSkeletonIfAreaIsFree(final List<PendingRegion> pendingRegions) {
+        if (pendingRegions.isEmpty()) {
             //worth the line: without it, "the application declared nothing" and "this code never ran" look identical in
             //a run log - which is exactly how a first-start preview can silently fail to appear
-            LOG.info("No preliminary regions declared by this application - the early frame stays empty until a view"
+            LOG.info("No pending regions declared by this application - the early frame stays empty until a view"
                     + " opens.");
             return;
         }
@@ -204,9 +206,70 @@ public class PersistentLayoutManager {
                     + " [%s]).", contentPane.getOpenPlaceholderIds());
             return;
         }
-        LOG.info("Preparing the preliminary skeleton for [%s] regions: [%s].",
-                Integer.valueOf(preliminaryRegions.size()), preliminaryRegions.keySet());
-        preparePlaceholders(preliminaryRegions);
+        LOG.info("Preparing the preliminary skeleton for [%s] declared regions.",
+                Integer.valueOf(pendingRegions.size()));
+        declarePendingRegions(pendingRegions);
+    }
+
+    /**
+     * The platform half of the pending-region feature. One stand-in per space the application expects to fill later,
+     * ordered by priority (the sort is stable, so an equal priority keeps the sequence the application wrote - a leaf's
+     * tabs can be ordered without inventing a number per view), de-duplicated by stand-in id, and never stacked on a
+     * stand-in that is already open.
+     * <p>
+     * No-stacking is what lets a declaration route be re-asked. Models appear lazily (a strategy registers, a chart
+     * model is created), so the walk runs more than once per session, and a second placeholder in a region whose first
+     * one is still waiting would reserve the same space twice.
+     * <p>
+     * A region with no key or no location is skipped rather than guessed: an unplaced space has no slot to reserve,
+     * and defaulting it to the centre would fight the application's own layout. The arrival side is the other half of
+     * this contract - {@code AView.getStandInKey()} names the space, {@code ContentPane.showView} adopts it.
+     *
+     * @return the stand-in ids placed by this pass, in the order they were placed - which is the order their tabs
+     * appear in. A caller that re-asks can log what a re-ask added without the platform printing a line per
+     * registration.
+     */
+    public List<String> declarePendingRegions(final Iterable<PendingRegion> pendingRegions) {
+        final List<PendingRegion> ordered = new ArrayList<>();
+        for (final PendingRegion pendingRegion : pendingRegions) {
+            if (pendingRegion == null || pendingRegion.getStandInKey() == null
+                    || pendingRegion.getLocation() == null) {
+                continue;
+            }
+            ordered.add(pendingRegion);
+        }
+        Collections.sort(ordered);
+        final Set<String> openStandIns = contentPane.getOpenPlaceholderIds();
+        final Map<String, IWorkingAreaLocation> standIns = new LinkedHashMap<>();
+        for (final PendingRegion pendingRegion : ordered) {
+            final String standInId = pendingRegion.getStandInId();
+            if (openStandIns.contains(standInId)) {
+                continue;
+            }
+            standIns.put(standInId, pendingRegion.getLocation());
+        }
+        if (standIns.isEmpty()) {
+            //silent by design: the declaration routes are re-asked on every registration, and a line per re-ask is
+            //how a working feature turns into run-log noise. The caller logs the ids it got back.
+            return List.of();
+        }
+        preparePlaceholders(standIns);
+        return new ArrayList<>(standIns.keySet());
+    }
+
+    /**
+     * The stand-in ids an application's declarations reserve. A restored layout needs them: the file keeps the records
+     * of stand-ins a real view already displaced, and no real view can ever answer to a prefixed id. Derived here so
+     * the prefix rule stays in the one place that writes it.
+     */
+    public static Set<String> standInIdsOf(final Iterable<PendingRegion> pendingRegions) {
+        final Set<String> ids = new LinkedHashSet<>();
+        for (final PendingRegion pendingRegion : pendingRegions) {
+            if (pendingRegion != null && pendingRegion.getStandInKey() != null) {
+                ids.add(pendingRegion.getStandInId());
+            }
+        }
+        return ids;
     }
 
     public void preparePlaceholders(final Map<String, IWorkingAreaLocation> pendingViews) {

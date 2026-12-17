@@ -77,7 +77,7 @@ public class RichApplicationStartupHook implements IStartupHook {
                 }
                 //a first start has no saved file to name the regions, so the application declares them instead - this
                 //is the difference between an early frame with a preview and an early frame that is just empty
-                persistentLayoutManager.prepareSkeletonIfAreaIsFree(delegate.getPreliminaryRegions());
+                persistentLayoutManager.prepareSkeletonIfAreaIsFree(delegate.getPendingRegions());
 
                 setupFrame(application);
 
@@ -150,7 +150,7 @@ public class RichApplicationStartupHook implements IStartupHook {
             //the application's own stand-in ids travel with the file: a saved layout keeps the records of
             //stand-ins the real views displaced, and those ids can never be answered by a real view
             persistentLayoutManager.restoreLayout(layoutFile,
-                    delegate.getPreliminaryRegions().keySet());
+                    PersistentLayoutManager.standInIdsOf(delegate.getPendingRegions()));
         }
     }
 

@@ -1,6 +1,7 @@
 package de.invesdwin.context.client.swing.layout;
 
 import java.io.File;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -15,6 +16,7 @@ import de.invesdwin.context.client.swing.TestRichApplication;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
+import de.invesdwin.context.client.swing.api.guiservice.PendingRegion;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
@@ -37,10 +39,12 @@ import jakarta.inject.Inject;
  * whole of initialisation - which is what made the early-UI idea look wrong in the first place, since the frame with
  * nothing in it tells the user less than the splash screen did.
  * <p>
- * The binding rule is the id: {@link PlaceholderView#getDockableUniqueId()} is the view id, and a real view whose
- * {@code getId()} matches is adopted into the placeholder's place by {@code AView.replaceView}. A view that declares no
- * id gets a generated one and can never be rebinded, which is why these cells use id-declaring views and why the
- * application's own views declare ids too.
+ * The binding rule is a name. A stand-in's id is {@code PlaceholderView.standInId(key)}, and a real view is adopted
+ * into that place by {@code AView.replaceView} when it matches - either because its {@code getId()} is that id, or,
+ * for the views a product builds lazily (whose dockable id is a model-derived composite that cannot be known before
+ * the view exists), because it announces the {@code AView.getStandInKey()} the declaration used. A view that
+ * announces neither gets a generated id and displaces its region's stand-ins instead - asserted both ways below,
+ * because the two paths look the same in a run log when one of them is missing.
  */
 @NotThreadSafe
 public class PendingPlaceholderSkeletonTest extends ATest {
@@ -77,6 +81,33 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     }
 
+    /**
+     * A view built the way the trading products build theirs: no dockable id of its own (the framework generates it
+     * from the model, so it cannot be known before the view exists), but it knows the application-level name its own
+     * product reserved a space under.
+     */
+    @NotThreadSafe
+    private static final class StandInKeyTestModelView extends TestModelView {
+
+        private final String standInKey;
+
+        private StandInKeyTestModelView(final String modelId, final String standInKey) {
+            super(new TestModel(modelId));
+            this.standInKey = standInKey;
+        }
+
+        @Override
+        public String getId() {
+            return null;
+        }
+
+        @Override
+        public String getStandInKey() {
+            return standInKey;
+        }
+
+    }
+
     private static long area(final String size) {
         final int[] parsed = DockingTestMeasurements.parse(size);
         return (long) parsed[0] * parsed[1];
@@ -84,6 +115,17 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     private PersistentLayoutManager layoutManager() {
         return GuiService.get().getPersistentLayoutManager();
+    }
+
+    /**
+     * The same three regions, declared the way an application declares them: bare names plus locations. The platform
+     * composes the stand-in ids, so a test (or a product) that spelled "pending:" itself would be holding a copy of a
+     * rule that breaks silently.
+     */
+    private static List<PendingRegion> pendingSkeleton() {
+        return List.of(new PendingRegion("chart", WorkingAreaLocation.Center),
+                new PendingRegion("orderDetails", WorkingAreaLocation.East),
+                new PendingRegion("positionManager", WorkingAreaLocation.South));
     }
 
     private static Map<String, IWorkingAreaLocation> skeleton() {
@@ -163,20 +205,22 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     @Test
     public void thePreliminarySkeletonOnlyAppliesWhileTheAreaIsFree() throws Exception {
         startFromAnEmptyStation();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(skeleton()));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(pendingSkeleton()));
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                .as("an empty area takes the preliminary regions").containsExactlyInAnyOrder("chart", "orderDetails",
-                        "positionManager");
-        assertRegionsAreReal("chart", "orderDetails", "positionManager");
+                .as("an empty area takes the declared regions").containsExactlyInAnyOrder(
+                        PlaceholderView.standInId("chart"), PlaceholderView.standInId("orderDetails"),
+                        PlaceholderView.standInId("positionManager"));
+        assertRegionsAreReal(PlaceholderView.standInId("chart"), PlaceholderView.standInId("orderDetails"),
+                PlaceholderView.standInId("positionManager"));
 
         startFromAnEmptyStation();
         contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(skeleton()));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(pendingSkeleton()));
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
                 .as("a view is already open, so the preliminary skeleton must stand down").isEmpty();
 
         startFromAnEmptyStation();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(Map.of()));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(List.of()));
         Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("nothing declared, nothing prepared").isEmpty();
     }
 
@@ -240,6 +284,106 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         } finally {
             layoutFile.delete();
         }
+    }
+
+    /**
+     * The arrival half of the bridge, and the reason it exists. Two spaces are reserved in one region; the view that
+     * arrives announces the key of one of them and has no dockable id of its own, so it must ADOPT that space - and the
+     * stand-in waiting for the other view must still be standing in afterwards. Without the key lookup the arriving view
+     * matches nothing, and the region rule then wipes BOTH: that is how a per-chart preview lost its sibling charts'
+     * spaces the moment the first chart opened.
+     */
+    @Test
+    public void aViewAnnouncingItsStandInKeyAdoptsItsSpaceWithoutWipingItsSiblings() throws Exception {
+        startFromAnEmptyStation();
+        final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000),
+                        new PendingRegion("Trade Alerts", WorkingAreaLocation.South, 3000))));
+        Assertions.assertThat(placed).as("both spaces reserved").containsExactly(
+                PlaceholderView.standInId("Position Manager"), PlaceholderView.standInId("Trade Alerts"));
+        final AView<?, ?> standIn = view(PlaceholderView.standInId("Position Manager"));
+        Assertions.assertThat(standIn).as("the stand-in is on screen before the view arrives").isNotNull();
+        final String asPlaceholder = EventDispatchThreadUtil.invokeAndWait(
+                () -> standIn.getDockable().getComponent().getWidth() + "x"
+                        + standIn.getDockable().getComponent().getHeight());
+
+        final StandInKeyTestModelView arriving = new StandInKeyTestModelView("model:pm", "Position Manager");
+        //it asks North: adopting has to beat the location the caller asked for, exactly as the id route does
+        contentPane.showView(arriving, WorkingAreaLocation.North, false);
+
+        Assertions.assertThat(Boolean.valueOf(contentPane.containsView(arriving))).as("the view is open").isTrue();
+        Assertions.assertThat(view(PlaceholderView.standInId("Position Manager")))
+                .as("its own stand-in is closed, not merely hidden").isNull();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("the sibling stand-in survives the adoption")
+                .containsExactly(PlaceholderView.standInId("Trade Alerts"));
+        final String asView = EventDispatchThreadUtil.invokeAndWait(
+                () -> arriving.getDockable().getComponent().getWidth() + "x"
+                        + arriving.getDockable().getComponent().getHeight());
+        Assertions.assertThat(area(asView)).as("the stand-in stood at" + asPlaceholder + ", the view is at" + asView)
+                .isCloseTo(area(asPlaceholder), org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+    }
+
+    /**
+     * The negative of the same rule, because a bridge that matches everything is a bridge that binds nothing: a view
+     * that announces no key at all has nothing to adopt, so its region's stand-ins give way as they always did.
+     */
+    @Test
+    public void aViewThatAnnouncesNoStandInKeyStillDisplacesItsRegionsStandIns() throws Exception {
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000),
+                        new PendingRegion("Trade Alerts", WorkingAreaLocation.South, 3000))));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("two spaces reserved in one region").hasSize(2);
+
+        contentPane.showView(new IdKeepingTestModelView("somethingElse"), WorkingAreaLocation.South, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("no key announced, so the region gives way as before").isEmpty();
+    }
+
+    /**
+     * Declared order is tab order, so the platform sorts before it places. The input is deliberately out of order, and
+     * the two equal priorities are deliberately in a declared sequence: the sort is stable, which is what lets an
+     * application put two views of one region in an intended order without inventing a number per view.
+     */
+    @Test
+    public void pendingRegionsArePlacedInPriorityOrderAndTiesKeepTheDeclaredSequence() throws Exception {
+        startFromAnEmptyStation();
+        final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("alerts", WorkingAreaLocation.East, 3000),
+                        new PendingRegion("positionManager", WorkingAreaLocation.East, 2000),
+                        new PendingRegion("southFirst", WorkingAreaLocation.South, 1000),
+                        new PendingRegion("southSecond", WorkingAreaLocation.South, 1000),
+                        //a space with no name and one with no region are both undeclarable; skipping them is what keeps
+                        //a half-built supplier from putting a placeholder in the centre by accident
+                        new PendingRegion(null, WorkingAreaLocation.East, 5),
+                        new PendingRegion("noLocation", null, 5))));
+        Assertions.assertThat(placed).as("lowest priority first, a tie keeps the declared sequence, nothing placed"
+                + " without a key or a region")
+                .containsExactly(PlaceholderView.standInId("southFirst"), PlaceholderView.standInId("southSecond"),
+                        PlaceholderView.standInId("positionManager"), PlaceholderView.standInId("alerts"));
+    }
+
+    /**
+     * The declaration routes are re-asked - a strategy registers, a chart model is created, a layout is applied - so the
+     * same space is declared more than once per session. A space that already has a stand-in waiting must not get a
+     * second one; the answer this pass returns is empty, which is how the caller can say so in one line instead of the
+     * platform printing one per registration.
+     */
+    @Test
+    public void redeclaringAPendingRegionNeverStacksASecondStandInOnTheSameSpace() throws Exception {
+        startFromAnEmptyStation();
+        final List<PendingRegion> regions = List.of(new PendingRegion("chart", WorkingAreaLocation.Center),
+                new PendingRegion("details", WorkingAreaLocation.East));
+        final List<String> firstPass = EventDispatchThreadUtil.invokeAndWait(
+                () -> layoutManager().declarePendingRegions(regions));
+        final List<String> secondPass = EventDispatchThreadUtil.invokeAndWait(
+                () -> layoutManager().declarePendingRegions(regions));
+        Assertions.assertThat(firstPass).as("the first pass places both").hasSize(2);
+        Assertions.assertThat(secondPass).as("the re-ask places nothing - both spaces already stand in").isEmpty();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("one stand-in per space, not two")
+                .containsExactlyInAnyOrder(PlaceholderView.standInId("chart"), PlaceholderView.standInId("details"));
     }
 
     @Test
@@ -556,7 +700,9 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         standIns.put("ghost:center", WorkingAreaLocation.Center);
         standIns.put("ghost:east", WorkingAreaLocation.East);
         standIns.put("ghost:south", WorkingAreaLocation.South);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(standIns));
+        //the low-level route, on purpose: this cell is about ids a FILE recorded, and the PendingRegion route composes
+        //its own ids - going through it would test the composition instead of the refusal
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
         Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("three stand-ins open")
                 .containsOnly("ghost:center", "ghost:east", "ghost:south");
 

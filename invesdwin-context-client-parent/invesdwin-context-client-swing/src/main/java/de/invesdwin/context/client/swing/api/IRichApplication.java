@@ -1,13 +1,13 @@
 package de.invesdwin.context.client.swing.api;
 
 import java.awt.Dimension;
+import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
 import de.invesdwin.context.client.swing.api.exit.AMainFrameCloseOperation;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
+import de.invesdwin.context.client.swing.api.guiservice.PendingRegion;
 import de.invesdwin.context.client.swing.api.menu.IMenuBarConfig;
-import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
 
 public interface IRichApplication {
 
@@ -38,14 +38,19 @@ public interface IRichApplication {
     IMenuBarConfig newMenuBarConfig();
 
     /**
-     * The regions this application is expected to fill, keyed by a stand-in name (the key is NOT a dockable id: a
-     * real view's id is often derived from its model and cannot be computed before the view exists). Used only when
-     * the content area is otherwise free - a saved layout already names its own dockables, and views that have
-     * arrived are better than placeholders. It is what lets a first start preview the arrangement instead of an
-     * empty frame.
+     * The spaces this application expects to fill later. Each one names a stand-in by the name its arriving view
+     * announces through {@code AView.getStandInKey()} (NOT a dockable id: a real view's id is often derived from its
+     * model and cannot be computed before the view exists), says which region it previews in, and carries the priority
+     * that decides its slot there.
+     * <p>
+     * The platform does the rest - the ordering, the de-duplication, the placeholder itself, keeping the slots alive
+     * against a layout save, and the adoption when the view arrives - which is why an application declares regions
+     * rather than building placeholder views of its own. Used only when the content area is otherwise free: a saved
+     * layout already names its own dockables, and views that have arrived are better than placeholders. It is what lets
+     * a first start preview the arrangement instead of an empty frame.
      */
-    default Map<String, IWorkingAreaLocation> getPreliminaryRegions() {
-        return Map.of();
+    default List<PendingRegion> getPendingRegions() {
+        return List.of();
     }
 
     void initializeDone();
