@@ -139,6 +139,10 @@ public class RichApplicationStartupHook implements IStartupHook {
 
     private void configurePersistentLayout(final DelegateRichApplication application) {
         final File layoutFile = PersistentLayoutManager.getLayoutFile();
+        if (layoutFile == null) {
+            //installAutoSave logs its own refusal; nothing here may dereference a null file
+            return;
+        }
         //the hook first and unconditionally: a first session has no file to restore, and returning early there used to
         //skip the hook too, so that session never saved the arrangement its user had just built
         persistentLayoutManager.installAutoSave(layoutFile);

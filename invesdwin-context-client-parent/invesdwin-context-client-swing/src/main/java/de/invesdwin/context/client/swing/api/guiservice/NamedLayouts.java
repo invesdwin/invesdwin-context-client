@@ -72,7 +72,13 @@ public final class NamedLayouts {
         if (fileName == null) {
             return null;
         }
-        return new File(getDirectory(), PREFIX + fileName + EXTENSION);
+        final File directory = getDirectory();
+        if (directory == null) {
+            //a null directory must not become a current-directory path: the file would land wherever the process
+            //started and would never be read back by the application that wrote it
+            return null;
+        }
+        return new File(directory, PREFIX + fileName + EXTENSION);
     }
 
     /** The names on disk, prefix and extension stripped, sorted; the default {@code layout.xml} is not one of them. */
@@ -88,6 +94,9 @@ public final class NamedLayouts {
     public static List<File> listFiles() {
         final List<File> files = new ArrayList<>();
         final File directory = getDirectory();
+        if (directory == null) {
+            return files;
+        }
         final File[] found = directory.listFiles(
                 (dir, name) -> name.startsWith(PREFIX) && name.length() > PREFIX.length() + EXTENSION.length()
                         && name.endsWith(EXTENSION));

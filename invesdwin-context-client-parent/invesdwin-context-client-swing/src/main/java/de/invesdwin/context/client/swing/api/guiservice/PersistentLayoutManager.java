@@ -225,6 +225,11 @@ public class PersistentLayoutManager {
     }
 
     public boolean saveLayout(final File layoutFile) {
+        if (layoutFile == null) {
+            LOG.warn("Refusing to save a layout with no target file - a null here means the storage directory could "
+                    + "not be resolved, and a relative path would put the arrangement where nothing reads it.");
+            return false;
+        }
         //was "//not yet": the arrangement could only ever be saved by hand with Ctrl+S, which is why restoring it was
         //the only way the app ever got the layout its users wanted
         final Set<String> pending = contentPane.getOpenPlaceholderIds();
@@ -270,6 +275,11 @@ public class PersistentLayoutManager {
      * anything, and the feature looked broken until somebody pressed Ctrl+S.
      */
     public void installAutoSave(final File layoutFile) {
+        if (layoutFile == null) {
+            //no target means no persistence at all - the timer, the teardown writer and the stale sweep all need a file
+            LOG.info("Not installing the layout autosave: this run has no storage directory to write into.");
+            return;
+        }
         if (autoSaveInstalled) {
             return;
         }
@@ -429,6 +439,11 @@ public class PersistentLayoutManager {
      * pass, the teardown hook, a named save. A writer that skips it can leave the user's file missing or half written.
      */
     public boolean saveLayoutAtomically(final File layoutFile, final String origin) {
+        if (layoutFile == null) {
+            LOG.warn("Refusing to publish a layout for [%s] with no target file - the storage directory could not be"
+                    + " resolved.", origin);
+            return false;
+        }
         return publishLayoutAtomically(layoutFile, origin);
     }
 
@@ -808,15 +823,37 @@ public class PersistentLayoutManager {
      * Where this installation keeps its layout. Static because the menu factory, the startup hook and the reset path all
      * need the same answer, and an unexposed path is how a feature ends up with no entry point.
      */
+    /**
+     * Where this installation keeps its layout, or null when there is no installation to keep it in (no design-time
+     * application yet). The null is deliberate: {@code new File(null, name)} is a CURRENT-DIRECTORY path, so a suite or
+     * a headless caller would write {@code layout.xml} into whatever folder the process happens to start in - invisible
+     * to the user and invisible to the next start of the application.
+     */
     public static File getLayoutFile() {
-        return new File(RichApplicationProperties.getStorageDirectory(), LAYOUT_FILE_NAME);
+        return newLayoutFile(RichApplicationProperties.getStorageDirectory());
+    }
+
+    /**
+     * The same answer for a given storage directory, kept separate so the refusal of a null directory is a testable
+     * decision rather than a property of the ambient application state.
+     */
+    public static File newLayoutFile(final File storageDirectory) {
+        if (storageDirectory == null) {
+            return null;
+        }
+        return new File(storageDirectory, LAYOUT_FILE_NAME);
     }
 
     /**
      * Resets the layout of this installation (the file named by {@link #getLayoutFile()}).
      */
     public void resetLayout() {
-        resetLayout(getLayoutFile());
+        final File layoutFile = getLayoutFile();
+        if (layoutFile == null) {
+            LOG.info("Not resetting any layout: this run has no storage directory to hold a layout file.");
+            return;
+        }
+        resetLayout(layoutFile);
     }
 
     /**

@@ -54,6 +54,15 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
      */
     private static final long SETTLE_AREA_TOLERANCE_PX2 = 40_000L;
 
+    /**
+     * The directory this suite's layout files live in. Layout persistence keeps ONE directory per application id, so
+     * the cells below - which plant, list, overwrite and sweep named layout files - would otherwise be doing that in
+     * the same directory a manual run of this test application uses: each run would see files it never created, and
+     * two runs (a suite and a hand-run test, or two suites on one box) would delete each other's. Pointing persistence
+     * at a directory that belongs to this JVM alone removes the collision; production never sets the override.
+     */
+    private static File suiteStorageDirectory;
+
     @Inject
     private ContentPane contentPane;
     @Inject
@@ -62,7 +71,21 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     private FrameFixtureStub frameFixtureStub;
 
     @Override
+    public void tearDownOnce() throws Exception {
+        super.tearDownOnce();
+        RichApplicationProperties.setStorageDirectoryForTest(null);
+        Files.deleteQuietly(suiteStorageDirectory);
+        suiteStorageDirectory = null;
+    }
+
+    @Override
     public void setUpContext(final ITestContextSetup ctx) throws Exception {
+        //before super.setUpContext: the application's startup hook installs the layout autosave while the context is
+        //loading, and that timer must not be armed against the shared installation directory either
+        suiteStorageDirectory = new File(Files.getTempDirectory(),
+                "layout-persistence-" + Long.toString(FDateMillis.nowMillis()));
+        Files.forceMkdir(suiteStorageDirectory);
+        RichApplicationProperties.setStorageDirectoryForTest(suiteStorageDirectory);
         super.setUpContext(ctx);
         ctx.activateBean(TestRichApplication.class);
     }
@@ -100,6 +123,26 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     private static long areaOf(final String size) {
         final int x = size.indexOf('x');
         return Long.parseLong(size.substring(0, x)) * Long.parseLong(size.substring(x + 1));
+    }
+
+    @Test
+    public void theSuiteWritesToItsOwnLayoutDirectory() {
+        //the isolation itself, pinned as a behaviour: every layout path this class exercises resolves inside the
+        //fixture's directory, and that directory starts empty - so no cell can be reading a file another run planted.
+        final File layoutFile = PersistentLayoutManager.getLayoutFile();
+        Assertions.assertThat(layoutFile).as("this run resolves a storage directory at all").isNotNull();
+        Assertions.assertThat(layoutFile.getParentFile()).as("the default layout file is in the fixture directory")
+                .isEqualTo(suiteStorageDirectory);
+        Assertions.assertThat(NamedLayouts.getDirectory()).as("so are the named layouts").isEqualTo(suiteStorageDirectory);
+        Assertions.assertThat(NamedLayouts.getFile("Desk A").getParentFile())
+                .as("and a name resolves inside it without touching anything else").isEqualTo(suiteStorageDirectory);
+        Assertions.assertThat(NamedLayouts.listNames()).as("a fresh run's directory holds no layouts").isEmpty();
+        //and the refusal of a directory-less run is a decision, not an accident of the ambient application state:
+        //new File(null, name) would be a path under the current working directory
+        Assertions.assertThat(PersistentLayoutManager.newLayoutFile(null))
+                .as("no storage directory means no layout file").isNull();
+        Assertions.assertThat(PersistentLayoutManager.newLayoutFile(suiteStorageDirectory).getName())
+                .as("with one, the file is inside it").isEqualTo("layout.xml");
     }
 
     private PersistentLayoutManager layoutManager() {

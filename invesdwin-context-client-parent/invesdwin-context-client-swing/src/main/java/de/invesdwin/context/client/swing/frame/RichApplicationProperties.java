@@ -44,6 +44,14 @@ public final class RichApplicationProperties {
     private static volatile Class<? extends IRichApplication> delegateClass;
     private static volatile String[] initializationArgs;
     private static Boolean windowBuilder;
+    /**
+     * A storage directory supplied by a test fixture. Layout persistence keeps one directory per application id, so a
+     * suite that plants or deletes named layouts writes into exactly the directory a manual test run of the same
+     * application uses - the two list, overwrite and sweep each other's files. The override gives each run its own
+     * directory. Production never sets it; it is read on every call rather than cached, so a fixture installed after
+     * the first read still takes effect.
+     */
+    private static volatile File storageDirectoryForTest;
 
     private RichApplicationProperties() {}
 
@@ -201,7 +209,15 @@ public final class RichApplicationProperties {
         return context.getResourceManager().getResourceMap().getString(DelegateRichApplication.KEY_APPLICATION_ID);
     }
 
+    public static void setStorageDirectoryForTest(final File storageDirectory) {
+        storageDirectoryForTest = storageDirectory;
+    }
+
     public static File getStorageDirectory() {
+        final File forTest = storageDirectoryForTest;
+        if (forTest != null) {
+            return forTest;
+        }
         //use design time application so that the resource bundle is properly initialized
         final Application application = getDesignTimeApplication();
         if (application == null) {
