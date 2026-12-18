@@ -936,6 +936,30 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
+     * The set {@code extractPlaceholders} returns is not a local: {@code restoreLayout} assigns it straight to
+     * {@code restoredPlaceholderIds}, where both declaration routes write and the EDT reads it. A single-threaded
+     * cell cannot see a race, but it CAN see which factory produced the one set that becomes shared state - and
+     * the unsafe factory was reachable again on every restore until `38b35cf4` (audit panel, 18:0x).
+     */
+    @Test
+    public void theRestoreHandsItsBookToTheThreadSafeFactory() throws Exception {
+        startFromAnEmptyStation();
+        showAppViews();
+        final File layoutFile = File.createTempFile("client-swing-book-factory", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final java.util.Set<String> ids = PersistentLayoutManager.extractPlaceholders(layoutFile);
+            Assertions.assertThat(ids).as("the file's placeholders are read back").isNotEmpty();
+            Assertions.assertThat(ids.getClass())
+                    .as("this set becomes the live provenance book - it must be the safe factory's kind")
+                    .isEqualTo(ILockCollectionFactory.getInstance(true).newLinkedSet().getClass());
+        } finally {
+            Files.deleteQuietly(layoutFile);
+        }
+    }
+
+    /**
      * The guard's two kinds of open placeholder, separated. A preview the walk declared stands for a view that has not
      * arrived, so the frame is genuinely half-built and the save must wait. A slot the file itself restored IS the
      * arrangement: a session that restores a long-lived file and registers nothing would otherwise be unable to save
