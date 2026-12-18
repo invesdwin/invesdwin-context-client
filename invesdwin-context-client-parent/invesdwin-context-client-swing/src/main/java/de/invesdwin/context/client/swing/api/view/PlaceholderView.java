@@ -22,12 +22,12 @@ import de.invesdwin.util.swing.HiDPI;
 public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
     /**
-     * The id prefix every stand-in declaration in this stack uses - the application's static
+     * The id prefix every placeholder declaration in this stack uses - the application's static
      * {@code IRichApplication.getPendingRegions()} and the trading app's dynamic pending-view declaration. It is a shared constant
      * because the read side has to recognise those ids without knowing which route declared them: a saved layout keeps
-     * the records of stand-ins the real views displaced, and no real view can ever answer to a prefixed id.
+     * the records of placeholders the real views displaced, and no real view can ever answer to a prefixed id.
      */
-    public static final String STAND_IN_PREFIX = "pending:";
+    public static final String PLACEHOLDER_PREFIX = "pending:";
 
     private static final String CAPTION_TEXT = "waiting for this view";
     private static final int BORDER_PX = 12;
@@ -45,12 +45,18 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * The one spelling of a stand-in id. A declaration writes it and the arrival side reads it, so neither end composes
-     * the prefix by hand - a literal "pending:" in an application is a bridge that breaks silently when this constant
-     * moves: the space is still declared, it simply stops matching.
+     * The one spelling of a placeholder id, and the line between the two names this stack uses.
+     * <p>
+     * The <b>key</b> is what an application declares and what an arriving view announces - a bare name, the view's id
+     * constant or its model's {@code @Title} ({@code PendingRegion.getPlaceholderKey()},
+     * {@code AView.getPlaceholderKey()}). The <b>id</b> is the framework identity, always {@code PLACEHOLDER_PREFIX +
+     * key}, and it is the only form {@code findView}, the visible-view map and {@code layout.xml} ever see. A key is
+     * never a dockable id (a real view's id is a model-derived composite), and an id is never something an application
+     * composes by hand: a literal "pending:" typed in a product is a bridge that breaks silently when the constant
+     * moves - the space is still declared, it simply stops matching.
      */
-    public static String standInId(final String standInKey) {
-        return STAND_IN_PREFIX + standInKey;
+    public static String placeholderId(final String placeholderKey) {
+        return PLACEHOLDER_PREFIX + placeholderKey;
     }
 
     @Override
@@ -60,7 +66,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
     /**
      * The tab shows the human form of the id; the binding key stays the raw id, because that is what
-     * {@code ContentPane.showView} matches a restored or displaced stand-in against. Printing {@code pending:chart} in
+     * {@code ContentPane.showView} matches a restored or displaced placeholder against. Printing {@code pending:chart} in
      * a tab is an implementation detail the user has nothing to act on.
      */
     @Override
@@ -116,7 +122,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
             captionSize = MIN_CAPTION_FONT_PX;
         }
         caption.setFont(title.getFont().deriveFont(Font.ITALIC, captionSize));
-        //the same ink as the name above it: the quietness of a stand-in comes from the glyph, the size and the
+        //the same ink as the name above it: the quietness of a placeholder comes from the glyph, the size and the
         //italic, not from faded text - disabledForeground rendered as near-white against the station's own panel
         //colour, which read as a disabled control rather than as a reserved space.
         caption.setForeground(UIManager.getColor("Label.foreground"));
@@ -126,7 +132,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         Components.setToolTipText(panel, description(), false);
 
         //the glyph says "this space is kept" before any word is read. Outline, at the house's quiet alpha - not a
-        //spinner: there is no TaskInfo behind a stand-in, so a moving graphic would claim progress that does not exist.
+        //spinner: there is no TaskInfo behind a placeholder, so a moving graphic would claim progress that does not exist.
         final JLabel glyph = new JLabel(PlaceholderViewIcons.SCHEDULE.newIcon(HiDPI.scale(GLYPH_PX), GLYPH_ALPHA));
         glyph.setFocusable(false);
         glyph.setHorizontalAlignment(SwingConstants.CENTER);
@@ -149,7 +155,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     /**
      * The tab icon: the same quiet glyph, at tab scale. The framework draws this from {@code view.getIcon()} when it
      * builds the dockable, and the resource-bundle route it would otherwise use ({@code View.icon}) is as unused here
-     * as {@code View.description} is, so this is the only way a stand-in can look different from a real tab.
+     * as {@code View.description} is, so this is the only way a placeholder can look different from a real tab.
      */
     @Override
     public Icon getIcon() {
@@ -157,7 +163,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * The hover text - on the tab AND on the space itself. This is the channel for the whole phrase, because a stand-in
+     * The hover text - on the tab AND on the space itself. This is the channel for the whole phrase, because a placeholder
      * is the only view in this stack whose visible label is deliberately an abbreviation of what will arrive: the chain
      * is live under the theme this application installs ({@code ContentPaneView} feeds {@code setTitleToolTip} from
      * this method, and in the vendored framework {@code CombinedStackDockComponent.setTooltipAt} hands it to
@@ -173,7 +179,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         //line breaks inside HTML - measured live, the newlines simply vanished and the sentences ran into each other.
         //The panel tooltip goes through Components.setToolTipText, which does html-ify, so both surfaces get the
         //same text without either depending on markup here.
-        return "Reserved for [" + displayName() + "] - it opens as soon as that view is ready (stand-in id "
+        return "Reserved for [" + displayName() + "] - it opens as soon as that view is ready (placeholder id "
                 + placeholderId + ")";
     }
 
@@ -184,8 +190,8 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
      */
 
     public static String displayName(final String placeholderId) {
-        final String stripped = placeholderId.startsWith(STAND_IN_PREFIX)
-                ? placeholderId.substring(STAND_IN_PREFIX.length())
+        final String stripped = placeholderId.startsWith(PLACEHOLDER_PREFIX)
+                ? placeholderId.substring(PLACEHOLDER_PREFIX.length())
                 : placeholderId;
         final StringBuilder out = new StringBuilder(stripped.length() + 8);
         for (int i = 0; i < stripped.length(); i++) {

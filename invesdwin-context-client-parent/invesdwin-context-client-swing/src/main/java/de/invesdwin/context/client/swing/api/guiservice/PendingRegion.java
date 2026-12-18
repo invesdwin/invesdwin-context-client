@@ -7,33 +7,36 @@ import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
 
 /**
  * One space an application expects to fill later: the key its arriving view will announce
- * ({@code AView.getStandInKey()}), the region it belongs to, and the priority that decides its slot inside that region.
+ * ({@code AView.getPlaceholderKey()}), the region it belongs to, and the priority that decides its slot inside that region.
  * <p>
  * Deliberately a plain value rather than a bean or a listener: the application is the only thing that knows which of its
  * views are still pending (its models may not even exist yet at the moment the first frame is built), while the ordering
- * and the stand-in mechanics around it are the part that must not be re-implemented per product.
+ * and the placeholder mechanics around it are the part that must not be re-implemented per product.
+ * <p>
+ * Declared by <b>key</b> (a bare name); the platform composes the <b>id</b> - see
+ * {@link PlaceholderView#placeholderId(String)} for why the two names are kept apart.
  */
 @Immutable
 public class PendingRegion implements Comparable<PendingRegion> {
 
     public static final int DEFAULT_PRIORITY = 1000;
 
-    private final String standInKey;
+    private final String placeholderKey;
     private final IWorkingAreaLocation location;
     private final int priority;
 
-    public PendingRegion(final String standInKey, final IWorkingAreaLocation location) {
-        this(standInKey, location, DEFAULT_PRIORITY);
+    public PendingRegion(final String placeholderKey, final IWorkingAreaLocation location) {
+        this(placeholderKey, location, DEFAULT_PRIORITY);
     }
 
-    public PendingRegion(final String standInKey, final IWorkingAreaLocation location, final int priority) {
-        this.standInKey = standInKey;
+    public PendingRegion(final String placeholderKey, final IWorkingAreaLocation location, final int priority) {
+        this.placeholderKey = placeholderKey;
         this.location = location;
         this.priority = priority;
     }
 
-    public String getStandInKey() {
-        return standInKey;
+    public String getPlaceholderKey() {
+        return placeholderKey;
     }
 
     public IWorkingAreaLocation getLocation() {
@@ -46,11 +49,11 @@ public class PendingRegion implements Comparable<PendingRegion> {
 
     /**
      * The dockable id this space is reserved under. Composed here, because the arrival side ({@code
-     * ContentPane.findStandIn}) reads the same form - an application that spelled the prefix itself would hold a second
+     * ContentPane.findPlaceholder}) reads the same form - an application that spelled the prefix itself would hold a second
      * copy of a rule that fails silently when it drifts.
      */
-    public String getStandInId() {
-        return PlaceholderView.standInId(standInKey);
+    public String getPlaceholderId() {
+        return PlaceholderView.placeholderId(placeholderKey);
     }
 
     /**
@@ -65,7 +68,7 @@ public class PendingRegion implements Comparable<PendingRegion> {
 
     @Override
     public String toString() {
-        return standInKey + "@" + (location != null ? location.getId() : "?") + "#" + priority;
+        return placeholderKey + "@" + (location != null ? location.getId() : "?") + "#" + priority;
     }
 
 }

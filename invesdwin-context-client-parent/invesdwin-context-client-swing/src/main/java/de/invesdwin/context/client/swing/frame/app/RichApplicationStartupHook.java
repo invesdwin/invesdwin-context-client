@@ -147,10 +147,10 @@ public class RichApplicationStartupHook implements IStartupHook {
         //skip the hook too, so that session never saved the arrangement its user had just built
         persistentLayoutManager.installAutoSave(layoutFile);
         if (layoutFile.exists()) {
-            //the application's own stand-in ids travel with the file: a saved layout keeps the records of
-            //stand-ins the real views displaced, and those ids can never be answered by a real view
+            //the application's own placeholder ids travel with the file: a saved layout keeps the records of
+            //placeholders the real views displaced, and those ids can never be answered by a real view
             persistentLayoutManager.restoreLayout(layoutFile,
-                    PersistentLayoutManager.standInIdsOf(delegate.getPendingRegions()));
+                    PersistentLayoutManager.placeholderIdsOf(delegate.getPendingRegions()));
         }
     }
 

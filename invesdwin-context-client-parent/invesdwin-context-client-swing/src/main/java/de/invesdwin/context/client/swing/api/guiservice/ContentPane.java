@@ -51,7 +51,7 @@ public class ContentPane {
     private de.invesdwin.context.client.swing.frame.content.ContentPaneView contentPaneView;
 
     /**
-     * Whether this session declared its own first-start stand-ins (see {@link #enterSkeletonMode()}).
+     * Whether this session declared its own first-start placeholders (see {@link #enterSkeletonMode()}).
      */
     @GuardedBy("@EventDispatchThread")
     private boolean skeletonMode;
@@ -107,7 +107,7 @@ public class ContentPane {
 
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reset() {
-        //the repair licence is tied to stand-ins that no longer exist once the content area is torn down: leaving it
+        //the repair licence is tied to placeholders that no longer exist once the content area is torn down: leaving it
         //set would let a later displacement flatten an arrangement that has nothing to do with the skeleton
         skeletonMode = false;
         regionsReapplyQueued = false;
@@ -122,7 +122,7 @@ public class ContentPane {
      * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
      * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
      * {@code PersistentLayoutManager.saveLayout}). A placeholder the arriving view was named for is closed by
-     * {@link #removeStandInFor} instead of dragging the rest of the region down with it, and a placeholder whose id the
+     * {@link #removePlaceholderFor} instead of dragging the rest of the region down with it, and a placeholder whose id the
      * arriving view itself carries is adopted and never reaches this path at all.
      */
     private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
@@ -145,7 +145,7 @@ public class ContentPane {
     }
 
     /**
-     * Drops every stand-in still open in the content area and answers how many went. Called by the restore path when a
+     * Drops every placeholder still open in the content area and answers how many went. Called by the restore path when a
      * running session applies a layout: the file names slots for views that session may never open, and a placeholder
      * that stays open blocks the pending-placeholder guard, so the arrangement the user just applied would never reach
      * disk again. A start that has not seen its views yet keeps them - that is what the placeholder pass is for.
@@ -188,12 +188,12 @@ public class ContentPane {
     }
 
     /**
-     * Called by {@code PersistentLayoutManager.preparePlaceholders} when an application declares stand-ins of its own.
+     * Called by {@code PersistentLayoutManager.preparePlaceholders} when an application declares placeholders of its own.
      * It is what licenses {@link #reapplyRegionsIfSkeletonMode()}, and the condition is the whole safety of that
-     * repair: a session that restored a saved arrangement, or that is asked to declare stand-ins once its views are
+     * repair: a session that restored a saved arrangement, or that is asked to declare placeholders once its views are
      * already on screen, has real geometry that the repair would flatten back to the enum's programmed ratios
      * ({@code WorkingAreaLocation} RATIO_EAST 0.3 / RATIO_SOUTH 0.3). So the licence is granted only while the content
-     * area is genuinely free, and it is withdrawn the moment the stand-ins it was armed for are gone.
+     * area is genuinely free, and it is withdrawn the moment the placeholders it was armed for are gone.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void enterSkeletonMode() {
@@ -208,7 +208,7 @@ public class ContentPane {
 
     /**
      * Whether this session currently holds the repair licence. Public for the cells: the two bounds of that licence
-     * (never on a restored session, never after its stand-ins are gone) have no geometric signature in the fixture -
+     * (never on a restored session, never after its placeholders are gone) have no geometric signature in the fixture -
      * the same regions come out either way - so this is what can honestly be asserted.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
@@ -217,13 +217,13 @@ public class ContentPane {
     }
 
     /**
-     * A stand-in a real view displaces leaves the region structure broken: the centre leaf takes the full width and the
+     * A placeholder a real view displaces leaves the region structure broken: the centre leaf takes the full width and the
      * other regions fall to a tab-height strip. Measured, not inferred - after one displacement per region, centre
-     * 1006x232 and the other two 1006x180, where the same three views placed without stand-ins measure 700x445,
-     * 296x445 and 1006x180; the same sequence with one re-apply at the end measures exactly the no-stand-in numbers.
+     * 1006x232 and the other two 1006x180, where the same three views placed without placeholders measure 700x445,
+     * 296x445 and 1006x180; the same sequence with one re-apply at the end measures exactly the no-placeholder numbers.
      * Ordering the calls the other way round (place first, then remove) changes nothing.
      * <p>
-     * It fires once per declaration batch - when the last stand-in of that batch is displaced - and then withdraws the
+     * It fires once per declaration batch - when the last placeholder of that batch is displaced - and then withdraws the
      * licence, so a live start pays one station re-deploy rather than one per arriving view, and nothing the user did
      * after the preview completed can be reset by it.
      */
@@ -232,11 +232,11 @@ public class ContentPane {
             return;
         }
         if (!getOpenPlaceholderIds().isEmpty()) {
-            //wait for the last stand-in of the batch: the arrangement is not complete mid-start anyway, and repairing
+            //wait for the last placeholder of the batch: the arrangement is not complete mid-start anyway, and repairing
             //per arrival would re-deploy the station once per view
             return;
         }
-        //the licence lives exactly as long as the stand-ins it was armed for. A view the user opens minutes into a
+        //the licence lives exactly as long as the placeholders it was armed for. A view the user opens minutes into a
         //session must not reset the dividers they have moved in the meantime.
         skeletonMode = false;
         if (regionsReapplyQueued) {
@@ -247,7 +247,7 @@ public class ContentPane {
             regionsReapplyQueued = false;
             //the marker a live run reads to tell a previewed session from a restored one: a restored session never
             //arms the licence, so this line is absent there. Without it the distinction is only visible geometrically.
-            LOG.info("Re-applying the programmed regions: the stand-in batch has drained and [%s] views are now in"
+            LOG.info("Re-applying the programmed regions: the placeholder batch has drained and [%s] views are now in"
                     + " place.", Integer.valueOf(id_visibleView.size()));
             reapplyRegions();
         });
@@ -363,18 +363,18 @@ public class ContentPane {
     }
 
     /**
-     * Whether a stand-in is already on screen for a view that is only now becoming available. Matched first by the id
-     * bridge the declaration routes use ({@code PlaceholderView.STAND_IN_PREFIX + the application's view id}), then by
+     * Whether a placeholder is already on screen for a view that is only now becoming available. Matched first by the id
+     * bridge the declaration routes use ({@code PlaceholderView.PLACEHOLDER_PREFIX + the application's view id}), then by
      * the region it would take - those are the only two identification rules that exist, because a real view's dockable
-     * id is a model-derived composite and never equals a stand-in id. A null {@code standInId} asks by region only -
+     * id is a model-derived composite and never equals a placeholder id. A null {@code placeholderId} asks by region only -
      * that is the chart case, where the name is per-chart configuration and identifies nothing.
      * <p>
      * Annotated on purpose: the map it reads is explicitly not thread-safe and the plain {@code findView} answers on
      * the caller's thread. A registration site is rarely the EDT, so the hop is the point.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
-    public boolean hasStandInFor(final String standInId, final IWorkingAreaLocation location) {
-        if (standInId != null && id_visibleView.get(standInId) instanceof PlaceholderView) {
+    public boolean hasPlaceholderFor(final String placeholderId, final IWorkingAreaLocation location) {
+        if (placeholderId != null && id_visibleView.get(placeholderId) instanceof PlaceholderView) {
             return true;
         }
         for (final AView<?, ?> candidate : id_visibleView.values()) {
@@ -403,33 +403,33 @@ public class ContentPane {
     }
 
     /**
-     * The stand-in reserved for this arriving view, if the application declared one. Declaration routes key it by the
-     * application-level name ({@code PlaceholderView.standInId(AView.getStandInKey())}), because a product's view ids
+     * The placeholder reserved for this arriving view, if the application declared one. Declaration routes key it by the
+     * application-level name ({@code PlaceholderView.placeholderId(AView.getPlaceholderKey())}), because a product's view ids
      * are model-derived composites that cannot be computed before the view exists.
      */
-    private AView<?, ?> findStandIn(final AView<?, ?> view) {
-        final String standInKey = view.getStandInKey();
-        if (standInKey == null) {
+    private AView<?, ?> findPlaceholder(final AView<?, ?> view) {
+        final String placeholderKey = view.getPlaceholderKey();
+        if (placeholderKey == null) {
             return null;
         }
-        return findView(PlaceholderView.standInId(standInKey));
+        return findView(PlaceholderView.placeholderId(placeholderKey));
     }
 
     /**
-     * Closes the stand-in reserved for this view and answers how many stand-ins gave way. A view that announces a key
+     * Closes the placeholder reserved for this view and answers how many placeholders gave way. A view that announces a key
      * with a space reserved under that name displaces exactly that one - the siblings in the same region are still
      * waiting for their own views. A view with no key, or whose name nothing was reserved under, falls back to the
-     * region rule: every stand-in in its region gives way, because a leftover placeholder blocks every later save.
+     * region rule: every placeholder in its region gives way, because a leftover placeholder blocks every later save.
      * <p>
      * Displacing keeps the arriving view's OWN dockable id, unlike the id route where a restored placeholder and the
      * real view share a name. That is deliberate and it was learned the hard way: reusing the placeholder's dockable
      * moves the view under the prefixed id, that id is what the layout file records, and {@code restoreLayout} refuses
      * prefixed ids as ghosts - so an adopting bridge would cost every such view its saved slot on the next start.
      */
-    private int removeStandInFor(final AView<?, ?> view, final IWorkingAreaLocation location) {
-        final AView<?, ?> standIn = findStandIn(view);
-        if (standIn instanceof PlaceholderView) {
-            removeView(standIn);
+    private int removePlaceholderFor(final AView<?, ?> view, final IWorkingAreaLocation location) {
+        final AView<?, ?> placeholder = findPlaceholder(view);
+        if (placeholder instanceof PlaceholderView) {
+            removeView(placeholder);
             return 1;
         }
         return removeRegionPlaceholders(location, view);
@@ -513,7 +513,7 @@ public class ContentPane {
                     returnView = view;
                 }
             } else {
-                final int displaced = removeStandInFor(view, location);
+                final int displaced = removePlaceholderFor(view, location);
                 addView(view, location);
                 if (displaced > 0) {
                     reapplyRegionsIfSkeletonMode();

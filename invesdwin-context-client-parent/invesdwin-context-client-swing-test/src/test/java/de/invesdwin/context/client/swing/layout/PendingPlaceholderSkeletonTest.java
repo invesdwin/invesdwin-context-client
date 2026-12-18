@@ -39,11 +39,11 @@ import jakarta.inject.Inject;
  * whole of initialisation - which is what made the early-UI idea look wrong in the first place, since the frame with
  * nothing in it tells the user less than the splash screen did.
  * <p>
- * Two binding rules, and both are pinned here. A restored layout pre-creates a stand-in per id the file recorded, and
+ * Two binding rules, and both are pinned here. A restored layout pre-creates a placeholder per id the file recorded, and
  * a real view whose {@code getId()} equals it is ADOPTED into that place by {@code AView.replaceView} - the two names
  * agree, so the identity carries over. A first-start declaration has no id to agree with (a product's view ids are
  * model-derived composites that cannot be known before the view exists); there the view announces
- * {@code AView.getStandInKey()}, and the stand-in reserved under that name is DISPLACED - closed, with the view added
+ * {@code AView.getPlaceholderKey()}, and the placeholder reserved under that name is DISPLACED - closed, with the view added
  * under its own id - because adopting would move the view under the prefixed id and the next restore would refuse it.
  * A view that announces neither keeps the region rule. In a run log a bridge that is missing and a preview that never
  * matched look identical, which is why each path gets its own cell.
@@ -89,15 +89,15 @@ public class PendingPlaceholderSkeletonTest extends ATest {
      * product reserved a space under.
      */
     @NotThreadSafe
-    private static final class StandInKeyTestModelView extends TestModelView {
+    private static final class PlaceholderKeyTestModelView extends TestModelView {
 
-        private final String standInKey;
+        private final String placeholderKey;
         private final String modelId;
 
-        private StandInKeyTestModelView(final String modelId, final String standInKey) {
+        private PlaceholderKeyTestModelView(final String modelId, final String placeholderKey) {
             super(new TestModel(modelId));
             this.modelId = modelId;
-            this.standInKey = standInKey;
+            this.placeholderKey = placeholderKey;
         }
 
         @Override
@@ -108,8 +108,8 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         }
 
         @Override
-        public String getStandInKey() {
-            return standInKey;
+        public String getPlaceholderKey() {
+            return placeholderKey;
         }
 
     }
@@ -125,7 +125,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     /**
      * The same three regions, declared the way an application declares them: bare names plus locations. The platform
-     * composes the stand-in ids, so a test (or a product) that spelled "pending:" itself would be holding a copy of a
+     * composes the placeholder ids, so a test (or a product) that spelled "pending:" itself would be holding a copy of a
      * rule that breaks silently.
      */
     private static List<PendingRegion> pendingSkeleton() {
@@ -204,7 +204,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
-     * Two sources can put stand-ins on the screen: a saved layout (which names real dockable ids) and the
+     * Two sources can put placeholders on the screen: a saved layout (which names real dockable ids) and the
      * application's preliminary regions (which cannot). They must not both act on the same start - the second would
      * double up the regions the first already prepared, and a view that has already arrived needs nothing at all.
      */
@@ -214,10 +214,10 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().prepareSkeletonIfAreaIsFree(pendingSkeleton()));
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
                 .as("an empty area takes the declared regions").containsExactlyInAnyOrder(
-                        PlaceholderView.standInId("chart"), PlaceholderView.standInId("orderDetails"),
-                        PlaceholderView.standInId("positionManager"));
-        assertRegionsAreReal(PlaceholderView.standInId("chart"), PlaceholderView.standInId("orderDetails"),
-                PlaceholderView.standInId("positionManager"));
+                        PlaceholderView.placeholderId("chart"), PlaceholderView.placeholderId("orderDetails"),
+                        PlaceholderView.placeholderId("positionManager"));
+        assertRegionsAreReal(PlaceholderView.placeholderId("chart"), PlaceholderView.placeholderId("orderDetails"),
+                PlaceholderView.placeholderId("positionManager"));
 
         startFromAnEmptyStation();
         contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
@@ -259,7 +259,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     /**
      * The first-start skeleton is declared by region, not by id - an application cannot know the dockable id a view will
-     * use before the view exists. Such a stand-in has to leave the moment a real view fills its region: otherwise it
+     * use before the view exists. Such a placeholder has to leave the moment a real view fills its region: otherwise it
      * sits there for the rest of the session, and while any placeholder is open no layout is saved at all. A
      * placeholder that a view DOES bind to by id takes the other path and is adopted, not removed.
      */
@@ -274,7 +274,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
         contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                .as("the east stand-in is gone, the south one is still pending").containsExactly("pending:south");
+                .as("the east placeholder is gone, the south one is still pending").containsExactly("pending:south");
         Assertions.assertThat(view("pending:east")).as("closed, not merely hidden").isNull();
 
         final File layoutFile = File.createTempFile("client-swing-region-placeholder", ".xml");
@@ -283,7 +283,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
             Assertions.assertThat(layoutFile.exists()).as("one region is still pending, so nothing is written").isFalse();
             contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the last stand-in filled").isEmpty();
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the last placeholder filled").isEmpty();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
             Assertions.assertThat(layoutFile.length())
                     .as("with the skeleton filled, the arrangement is worth writing").isPositive();
@@ -294,37 +294,37 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     /**
      * The arrival half of the bridge, and the reason it exists. Two spaces are reserved in one region; the view that
-     * arrives announces the key of one of them, so that stand-in gives way to it - and the stand-in waiting for the
+     * arrives announces the key of one of them, so that placeholder gives way to it - and the placeholder waiting for the
      * other view must still be standing in afterwards. Without the key lookup the arriving view matches nothing and the
      * region rule wipes BOTH: that is how a per-chart preview lost its sibling charts the moment the first chart opened.
      */
     @Test
-    public void aViewAnnouncingItsStandInKeyDisplacesOnlyItsOwnSpace() throws Exception {
+    public void aViewAnnouncingItsPlaceholderKeyDisplacesOnlyItsOwnSpace() throws Exception {
         startFromAnEmptyStation();
         final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
                 List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000),
                         new PendingRegion("Trade Alerts", WorkingAreaLocation.South, 3000))));
         Assertions.assertThat(placed).as("both spaces reserved").containsExactly(
-                PlaceholderView.standInId("Position Manager"), PlaceholderView.standInId("Trade Alerts"));
-        final AView<?, ?> standIn = view(PlaceholderView.standInId("Position Manager"));
-        Assertions.assertThat(standIn).as("the stand-in is on screen before the view arrives").isNotNull();
+                PlaceholderView.placeholderId("Position Manager"), PlaceholderView.placeholderId("Trade Alerts"));
+        final AView<?, ?> placeholder = view(PlaceholderView.placeholderId("Position Manager"));
+        Assertions.assertThat(placeholder).as("the placeholder is on screen before the view arrives").isNotNull();
 
-        final StandInKeyTestModelView arriving = new StandInKeyTestModelView("model:pm", "Position Manager");
+        final PlaceholderKeyTestModelView arriving = new PlaceholderKeyTestModelView("model:pm", "Position Manager");
         contentPane.showView(arriving, WorkingAreaLocation.South, false);
 
         Assertions.assertThat(Boolean.valueOf(contentPane.containsView(arriving))).as("the view is open").isTrue();
-        Assertions.assertThat(view(PlaceholderView.standInId("Position Manager")))
-                .as("its own stand-in is closed, not merely hidden").isNull();
+        Assertions.assertThat(view(PlaceholderView.placeholderId("Position Manager")))
+                .as("its own placeholder is closed, not merely hidden").isNull();
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                .as("the sibling stand-in survives the arrival")
-                .containsExactly(PlaceholderView.standInId("Trade Alerts"));
-        //geometry read against the sibling, not against a pixel budget: the arriving view and the stand-in that is
+                .as("the sibling placeholder survives the arrival")
+                .containsExactly(PlaceholderView.placeholderId("Trade Alerts"));
+        //geometry read against the sibling, not against a pixel budget: the arriving view and the placeholder that is
         //still waiting share one leaf, so they have the same bounds. That is the proof the view landed where its space
         //was reserved rather than somewhere else in the frame.
         final Map<String, String> bounds = DockingTestMeasurements.sizesOf(view(
-                PlaceholderView.standInId("Trade Alerts")), arriving);
+                PlaceholderView.placeholderId("Trade Alerts")), arriving);
         Assertions.assertThat(bounds).as("both dockables measured").hasSize(2);
-        final int[] sibling = DockingTestMeasurements.parse(bounds.get(PlaceholderView.standInId("Trade Alerts")));
+        final int[] sibling = DockingTestMeasurements.parse(bounds.get(PlaceholderView.placeholderId("Trade Alerts")));
         final int[] mine = DockingTestMeasurements.parse(bounds.get(arriving.getId()));
         Assertions.assertThat(mine[0]).as("one leaf, same width" + DockingTestMeasurements.describe(bounds))
                 .isCloseTo(sibling[0], org.assertj.core.api.Assertions.within(1));
@@ -332,22 +332,22 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                 .isCloseTo(sibling[1], org.assertj.core.api.Assertions.within(1));
         //the identity law, stated where it is decided: the view is still itself in the tree
         Assertions.assertThat(arriving.getDockableUniqueId())
-                .as("displacement keeps the arriving view's own dockable id - adopt the stand-in's id instead and the"
+                .as("displacement keeps the arriving view's own dockable id - adopt the placeholder's id instead and the"
                         + " layout file records a prefixed name that the next restore refuses as a ghost")
                 .isEqualTo(arriving.getId());
     }
 
     /**
      * The consequence of that identity rule, end to end: the view that displaced a reserved space is saved under its
-     * own name, and the next start restores that slot - while the stand-in it displaced stays refused, which is the
+     * own name, and the next start restores that slot - while the placeholder it displaced stays refused, which is the
      * ghost rule still doing its job.
      */
     @Test
-    public void aViewThatDisplacedItsStandInIsStillRestoredAsARealSlot() throws Exception {
+    public void aViewThatDisplacedItsPlaceholderIsStillRestoredAsARealSlot() throws Exception {
         startFromAnEmptyStation();
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
                 List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000))));
-        final StandInKeyTestModelView arriving = new StandInKeyTestModelView("model:roundtrip", "Position Manager");
+        final PlaceholderKeyTestModelView arriving = new PlaceholderKeyTestModelView("model:roundtrip", "Position Manager");
         contentPane.showView(arriving, WorkingAreaLocation.South, false);
         Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the reserved space is filled").isEmpty();
 
@@ -360,14 +360,14 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
             startFromAnEmptyStation();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile,
-                    PersistentLayoutManager.standInIdsOf(
+                    PersistentLayoutManager.placeholderIdsOf(
                             List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South)))));
             final AView<?, ?> restored = view(arriving.getId());
             Assertions.assertThat(restored).as("the view's own id comes back as a reserved slot").isNotNull();
             Assertions.assertThat(Boolean.valueOf(restored instanceof PlaceholderView))
-                    .as("it is a stand-in waiting for that view, named by the view's id - not by the prefix")
+                    .as("it is a placeholder waiting for that view, named by the view's id - not by the prefix")
                     .isTrue();
-            Assertions.assertThat(view(PlaceholderView.standInId("Position Manager")))
+            Assertions.assertThat(view(PlaceholderView.placeholderId("Position Manager")))
                     .as("the name it displaced never comes back").isNull();
         } finally {
             Files.deleteQuietly(layoutFile);
@@ -376,10 +376,10 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     /**
      * The negative of the same rule, because a bridge that matches everything is a bridge that binds nothing: a view
-     * that announces no key at all has nothing to adopt, so its region's stand-ins give way as they always did.
+     * that announces no key at all has nothing to adopt, so its region's placeholders give way as they always did.
      */
     @Test
-    public void aViewThatAnnouncesNoStandInKeyStillDisplacesItsRegionsStandIns() throws Exception {
+    public void aViewThatAnnouncesNoPlaceholderKeyStillDisplacesItsRegionsPlaceholders() throws Exception {
         startFromAnEmptyStation();
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
                 List.of(new PendingRegion("Position Manager", WorkingAreaLocation.South, 2000),
@@ -410,18 +410,18 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                         new PendingRegion("noLocation", null, 5))));
         Assertions.assertThat(placed).as("lowest priority first, a tie keeps the declared sequence, nothing placed"
                 + " without a key or a region")
-                .containsExactly(PlaceholderView.standInId("southFirst"), PlaceholderView.standInId("southSecond"),
-                        PlaceholderView.standInId("positionManager"), PlaceholderView.standInId("alerts"));
+                .containsExactly(PlaceholderView.placeholderId("southFirst"), PlaceholderView.placeholderId("southSecond"),
+                        PlaceholderView.placeholderId("positionManager"), PlaceholderView.placeholderId("alerts"));
     }
 
     /**
      * The declaration routes are re-asked - a strategy registers, a chart model is created, a layout is applied - so the
-     * same space is declared more than once per session. A space that already has a stand-in waiting must not get a
+     * same space is declared more than once per session. A space that already has a placeholder waiting must not get a
      * second one; the answer this pass returns is empty, which is how the caller can say so in one line instead of the
      * platform printing one per registration.
      */
     @Test
-    public void redeclaringAPendingRegionNeverStacksASecondStandInOnTheSameSpace() throws Exception {
+    public void redeclaringAPendingRegionNeverStacksASecondPlaceholderOnTheSameSpace() throws Exception {
         startFromAnEmptyStation();
         final List<PendingRegion> regions = List.of(new PendingRegion("chart", WorkingAreaLocation.Center),
                 new PendingRegion("details", WorkingAreaLocation.East));
@@ -432,8 +432,8 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(firstPass).as("the first pass places both").hasSize(2);
         Assertions.assertThat(secondPass).as("the re-ask places nothing - both spaces already stand in").isEmpty();
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                .as("one stand-in per space, not two")
-                .containsExactlyInAnyOrder(PlaceholderView.standInId("chart"), PlaceholderView.standInId("details"));
+                .as("one placeholder per space, not two")
+                .containsExactlyInAnyOrder(PlaceholderView.placeholderId("chart"), PlaceholderView.placeholderId("details"));
     }
 
     @Test
@@ -480,43 +480,43 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
-     * The stand-ins must not cost the user their layout - the defect the live two-start witness exposed. With a
+     * The placeholders must not cost the user their layout - the defect the live two-start witness exposed. With a
      * first-start skeleton in place, the real views arrive into a layout that has already collapsed into full-width
      * rows: the centre takes everything and the other regions fall to a tab-height strip. Measured offline against the
-     * app's own sequence (one centre, two east, two south): with stand-ins first the four non-central views end up
+     * app's own sequence (one centre, two east, two south): with placeholders first the four non-central views end up
      * `1006x0`, without them the same five views measure 700x450 / 296x450 / 1006x175. Placing before removing the
-     * stand-in changes nothing; re-asserting the region of the affected view changes nothing; re-applying the
+     * placeholder changes nothing; re-asserting the region of the affected view changes nothing; re-applying the
      * programmed regions once restores the baseline exactly.
      * <p>
-     * The cell therefore measures a baseline in the same JVM and demands the same areas through the stand-in path,
+     * The cell therefore measures a baseline in the same JVM and demands the same areas through the placeholder path,
      * which is what pins {@code ContentPane.reapplyRegionsIfSkeletonMode} - and it drains the EDT first, because the
      * repair is coalesced into one pass per cycle.
      */
     @Test
-    public void standInsDoNotCollapseTheRegionsTheyStandInFor() throws Exception {
+    public void placeholdersDoNotCollapseTheRegionsTheyPlaceholderFor() throws Exception {
         startFromAnEmptyStation();
         showAppViews();
         final Map<String, String> baseline = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
                 view("strategyDetails"), view("positionManager"), view("alerts"));
-        Assertions.assertThat(baseline).as("five views placed with no stand-ins in the way").hasSize(5);
+        Assertions.assertThat(baseline).as("five views placed with no placeholders in the way").hasSize(5);
 
         startFromAnEmptyStation();
-        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("pending:chart", WorkingAreaLocation.Center);
-        standIns.put("pending:details", WorkingAreaLocation.East);
-        standIns.put("pending:manager", WorkingAreaLocation.South);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final Map<String, IWorkingAreaLocation> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        placeholders.put("pending:chart", WorkingAreaLocation.Center);
+        placeholders.put("pending:details", WorkingAreaLocation.East);
+        placeholders.put("pending:manager", WorkingAreaLocation.South);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
         showAppViews();
         //the repair runs on the EDT after the views have been placed; an empty wait flushes that queue
         EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
 
-        final Map<String, String> throughStandIns = DockingTestMeasurements.sizesOf(view("chart"),
+        final Map<String, String> throughPlaceholders = DockingTestMeasurements.sizesOf(view("chart"),
                 view("orderDetails"), view("strategyDetails"), view("positionManager"), view("alerts"));
-        Assertions.assertThat(throughStandIns).as("the same five views, arriving over stand-ins").hasSize(5);
+        Assertions.assertThat(throughPlaceholders).as("the same five views, arriving over placeholders").hasSize(5);
         for (final String id : baseline.keySet()) {
-            Assertions.assertThat(areaOf(throughStandIns.get(id)))
-                    .as("[" + id + "] keeps the area it would have without stand-ins (without " + baseline.get(id)
-                            + ", with " + throughStandIns.get(id) + ")")
+            Assertions.assertThat(areaOf(throughPlaceholders.get(id)))
+                    .as("[" + id + "] keeps the area it would have without placeholders (without " + baseline.get(id)
+                            + ", with " + throughPlaceholders.get(id) + ")")
                     .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
         }
     }
@@ -553,11 +553,11 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(baseline).as("baseline with alphabetically hostile ids").hasSize(3);
 
         startFromAnEmptyStation();
-        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put(PlaceholderView.STAND_IN_PREFIX + "c", WorkingAreaLocation.Center);
-        standIns.put(PlaceholderView.STAND_IN_PREFIX + "e", WorkingAreaLocation.East);
-        standIns.put(PlaceholderView.STAND_IN_PREFIX + "s", WorkingAreaLocation.South);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final Map<String, IWorkingAreaLocation> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        placeholders.put(PlaceholderView.PLACEHOLDER_PREFIX + "c", WorkingAreaLocation.Center);
+        placeholders.put(PlaceholderView.PLACEHOLDER_PREFIX + "e", WorkingAreaLocation.East);
+        placeholders.put(PlaceholderView.PLACEHOLDER_PREFIX + "s", WorkingAreaLocation.South);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
         contentPane.showView(new IdKeepingTestModelView("zCentre"), WorkingAreaLocation.Center, false);
         contentPane.showView(new IdKeepingTestModelView("aEast"), WorkingAreaLocation.East, false);
         contentPane.showView(new IdKeepingTestModelView("bSouth"), WorkingAreaLocation.South, false);
@@ -565,47 +565,47 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
         final Map<String, String> repaired = DockingTestMeasurements.sizesOf(view("zCentre"), view("aEast"),
                 view("bSouth"));
-        Assertions.assertThat(repaired).as("the same three views arriving over stand-ins").hasSize(3);
+        Assertions.assertThat(repaired).as("the same three views arriving over placeholders").hasSize(3);
         for (final String id : baseline.keySet()) {
             Assertions.assertThat(areaOf(repaired.get(id)))
                     .as("[" + id + "] repaired to the baseline area regardless of id order (without "
-                            + baseline.get(id) + ", with stand-ins " + repaired.get(id) + ")")
+                            + baseline.get(id) + ", with placeholders " + repaired.get(id) + ")")
                     .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
         }
     }
 
     /**
      * The half the first version of the refusal missed. It was fed from {@code getPendingRegions()} (then named {@code getPreliminaryRegions()}), which only
-     * one application in this stack overrides - the trading app declares its stand-ins dynamically
+     * one application in this stack overrides - the trading app declares its placeholders dynamically
      * ({@code TradingPendingRegionSkeleton} -> {@code preparePlaceholders}), and those ids therefore never reach the
      * restore call as a declared set. Refusing by the shared {@code pending:} prefix covers both routes; this cell
      * restores with an EMPTY declared set and still demands the ghosts stay out.
      */
     @Test
-    public void aPrefixedStandInIsRefusedEvenWhenNoDeclaredSetNamesIt() throws Exception {
+    public void aPrefixedPlaceholderIsRefusedEvenWhenNoDeclaredSetNamesIt() throws Exception {
         startFromAnEmptyStation();
-        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put(PlaceholderView.STAND_IN_PREFIX + "chart", WorkingAreaLocation.Center);
-        standIns.put(PlaceholderView.STAND_IN_PREFIX + "details", WorkingAreaLocation.East);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final Map<String, IWorkingAreaLocation> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        placeholders.put(PlaceholderView.PLACEHOLDER_PREFIX + "chart", WorkingAreaLocation.Center);
+        placeholders.put(PlaceholderView.PLACEHOLDER_PREFIX + "details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
         contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
         contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both stand-ins displaced").isEmpty();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both placeholders displaced").isEmpty();
 
         final File layoutFile = File.createTempFile("client-swing-prefix-refusal", ".xml");
         Assertions.assertThat(layoutFile.delete()).isTrue();
         try {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
-            Assertions.assertThat(Files.readFileToString(layoutFile).contains(PlaceholderView.STAND_IN_PREFIX))
-                    .as("the saved file does carry the stand-in records").isTrue();
+            Assertions.assertThat(Files.readFileToString(layoutFile).contains(PlaceholderView.PLACEHOLDER_PREFIX))
+                    .as("the saved file does carry the placeholder records").isTrue();
             EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
             //the single-argument form: an empty declared set, exactly what the trading route's start looks like
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
             Assertions.assertThat(contentPane.getOpenPlaceholderIds())
                     .as("prefixed ids are refused on their own, and the real views still get their slots")
                     .contains("chart", "orderDetails")
-                    .doesNotContain(PlaceholderView.STAND_IN_PREFIX + "chart",
-                            PlaceholderView.STAND_IN_PREFIX + "details");
+                    .doesNotContain(PlaceholderView.PLACEHOLDER_PREFIX + "chart",
+                            PlaceholderView.PLACEHOLDER_PREFIX + "details");
         } finally {
             layoutFile.delete();
         }
@@ -618,43 +618,43 @@ public class PendingPlaceholderSkeletonTest extends ATest {
      * id stays exactly what was declared - so this is presentation only, and that is what makes it safe to pin.
      */
     @Test
-    public void aStandInNamesWhatWillArriveRatherThanItsOwnId() throws Exception {
-        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "chart"))
+    public void aPlaceholderNamesWhatWillArriveRatherThanItsOwnId() throws Exception {
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.PLACEHOLDER_PREFIX + "chart"))
                 .as("a single word is capitalised, prefix gone").isEqualTo("Chart");
-        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "Order Details"))
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.PLACEHOLDER_PREFIX + "Order Details"))
                 .as("a phrase id is already the phrase - an application that declares the arriving view's title reads"
                         + " that title on screen with no extra plumbing")
                 .isEqualTo("Order Details");
-        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "orderDetails"))
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.PLACEHOLDER_PREFIX + "orderDetails"))
                 .as("a camel-case id becomes two words").isEqualTo("Order Details");
-        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.STAND_IN_PREFIX + "Position-Manager"))
+        Assertions.assertThat(PlaceholderView.displayName(PlaceholderView.PLACEHOLDER_PREFIX + "Position-Manager"))
                 .as("a dash is a word boundary").isEqualTo("Position Manager");
         Assertions.assertThat(PlaceholderView.displayName("TradeAlertsView"))
                 .as("an id without the prefix is still humanised").isEqualTo("Trade Alerts View");
 
         startFromAnEmptyStation();
         final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        declared.put(PlaceholderView.STAND_IN_PREFIX + "details", WorkingAreaLocation.East);
+        declared.put(PlaceholderView.PLACEHOLDER_PREFIX + "details", WorkingAreaLocation.East);
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
-        final PlaceholderView standIn = (PlaceholderView) view(PlaceholderView.STAND_IN_PREFIX + "details");
-        Assertions.assertThat(standIn).as("the stand-in is still bound by its declared id").isNotNull();
-        Assertions.assertThat(standIn.getDockableUniqueId())
-                .as("presentation does not change the binding key").isEqualTo(PlaceholderView.STAND_IN_PREFIX + "details");
-        Assertions.assertThat(standIn.getTitle()).as("the tab reads a name").isEqualTo("Details");
+        final PlaceholderView placeholder = (PlaceholderView) view(PlaceholderView.PLACEHOLDER_PREFIX + "details");
+        Assertions.assertThat(placeholder).as("the placeholder is still bound by its declared id").isNotNull();
+        Assertions.assertThat(placeholder.getDockableUniqueId())
+                .as("presentation does not change the binding key").isEqualTo(PlaceholderView.PLACEHOLDER_PREFIX + "details");
+        Assertions.assertThat(placeholder.getTitle()).as("the tab reads a name").isEqualTo("Details");
 
-        final javax.swing.JPanel panel = standIn.getComponent();
+        final javax.swing.JPanel panel = placeholder.getComponent();
         Assertions.assertThat(panel.isFocusable()).as("a reserved space must not take focus").isFalse();
         final java.util.List<String> texts = new java.util.ArrayList<>();
         collectText(panel, texts);
         Assertions.assertThat(texts).as("the space names what will arrive, and prints no internal id")
                 .containsExactly("Details", "waiting for this view");
-        Assertions.assertThat(String.join(" ", texts)).doesNotContain(PlaceholderView.STAND_IN_PREFIX);
+        Assertions.assertThat(String.join(" ", texts)).doesNotContain(PlaceholderView.PLACEHOLDER_PREFIX);
 
         //both words are written in the same ink. The caption used to be painted in Label.disabledForeground, which on
         //this theme renders near-white on the station's own panel colour - it read as a disabled control, and in the
         //live frames it was simply not legible. Quietness comes from size, italic and the glyph, not from faded text.
         final java.util.List<javax.swing.JLabel> words = new java.util.ArrayList<>();
-        collectLabelsOfType(standIn.getComponent(), words);
+        collectLabelsOfType(placeholder.getComponent(), words);
         Assertions.assertThat(Integer.valueOf(words.size())).as("the name and the caption are both text labels")
                 .isGreaterThanOrEqualTo(Integer.valueOf(2));
         for (final javax.swing.JLabel word : words) {
@@ -675,7 +675,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                 }
             } else if (c instanceof javax.swing.text.JTextComponent) {
                 Assertions.assertThat(((javax.swing.text.JTextComponent) c).isEditable())
-                        .as("a stand-in must not be an editable field").isFalse();
+                        .as("a placeholder must not be an editable field").isFalse();
                 Assertions.assertThat(c.isFocusable()).as("and must not hold the caret").isFalse();
                 into.add(((javax.swing.text.JTextComponent) c).getText());
             }
@@ -701,37 +701,37 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         final Map<String, IWorkingAreaLocation> late = ILockCollectionFactory.getInstance(false).newLinkedMap();
         late.put("pending:late", WorkingAreaLocation.East);
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(late));
-        Assertions.assertThat(contentPane.hasOpenViews()).as("the stand-in was still placed").isTrue();
+        Assertions.assertThat(contentPane.hasOpenViews()).as("the placeholder was still placed").isTrue();
         Assertions.assertThat(contentPane.isSkeletonMode())
                 .as("but the repair is not licensed over views that are already on screen").isFalse();
     }
 
     /**
-     * The other bound: the licence lives exactly as long as the stand-ins it was armed for, so a view the user opens
+     * The other bound: the licence lives exactly as long as the placeholders it was armed for, so a view the user opens
      * later in the session cannot reset the dividers they have moved since the start finished.
      */
     @Test
-    public void theLicenceExpiresWithTheStandInsItWasArmedFor() throws Exception {
+    public void theLicenceExpiresWithThePlaceholdersItWasArmedFor() throws Exception {
         startFromAnEmptyStation();
-        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("pending:chart", WorkingAreaLocation.Center);
-        standIns.put("pending:details", WorkingAreaLocation.East);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        final Map<String, IWorkingAreaLocation> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        placeholders.put("pending:chart", WorkingAreaLocation.Center);
+        placeholders.put("pending:details", WorkingAreaLocation.East);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
         Assertions.assertThat(contentPane.isSkeletonMode()).as("licensed while it stands in").isTrue();
 
         contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
         Assertions.assertThat(contentPane.isSkeletonMode())
-                .as("still licensed while a stand-in remains - the batch is not drained").isTrue();
+                .as("still licensed while a placeholder remains - the batch is not drained").isTrue();
 
         contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
         EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the last stand-in is gone").isEmpty();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the last placeholder is gone").isEmpty();
         Assertions.assertThat(contentPane.isSkeletonMode())
                 .as("and with it the licence - a later manual open must not re-flatten the layout").isFalse();
     }
 
     /**
-     * The ghost the live witness caught, and the law that closes it. A stand-in the real view displaced is closed, but
+     * The ghost the live witness caught, and the law that closes it. A placeholder the real view displaced is closed, but
      * the framework keeps its location stored ({@code CControl}'s own javadoc on {@code removeDockable} says so while
      * {@code MissingCDockableStrategy.STORE} is in force), so the file saved at exit carries records for
      * {@code pending:chart}/{@code pending:details}/{@code pending:manager} next to the five real views - and the next
@@ -744,22 +744,22 @@ public class PendingPlaceholderSkeletonTest extends ATest {
      * negative, because a filter that filters nothing looks identical to one that works.
      */
     @Test
-    public void restoreRefusesSlotsWhoseIdIsOneOfTheApplicationsOwnStandIns() throws Exception {
+    public void restoreRefusesSlotsWhoseIdIsOneOfTheApplicationsOwnPlaceholders() throws Exception {
         startFromAnEmptyStation();
-        final Map<String, IWorkingAreaLocation> standIns = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("ghost:center", WorkingAreaLocation.Center);
-        standIns.put("ghost:east", WorkingAreaLocation.East);
-        standIns.put("ghost:south", WorkingAreaLocation.South);
+        final Map<String, IWorkingAreaLocation> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        placeholders.put("ghost:center", WorkingAreaLocation.Center);
+        placeholders.put("ghost:east", WorkingAreaLocation.East);
+        placeholders.put("ghost:south", WorkingAreaLocation.South);
         //the low-level route, on purpose: this cell is about ids a FILE recorded, and the PendingRegion route composes
         //its own ids - going through it would test the composition instead of the refusal
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("three stand-ins open")
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("three placeholders open")
                 .containsOnly("ghost:center", "ghost:east", "ghost:south");
 
         contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
         contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
         contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("every stand-in displaced").isEmpty();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("every placeholder displaced").isEmpty();
 
         final File layoutFile = File.createTempFile("client-swing-ghost-restore", ".xml");
         Assertions.assertThat(layoutFile.delete()).isTrue();
@@ -768,7 +768,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             final String xml = Files.readFileToString(layoutFile);
             //the precondition, asserted rather than assumed: the framework did keep the records, which is what makes
             //the read-side refusal necessary
-            Assertions.assertThat(xml.contains("ghost:")).as("the saved file does carry the stand-in records").isTrue();
+            Assertions.assertThat(xml.contains("ghost:")).as("the saved file does carry the placeholder records").isTrue();
 
             //negative control first: without the declared ids, restore reopens exactly the ghosts the witness showed
             EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
@@ -780,9 +780,9 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                     .contains("ghost:center", "ghost:east", "ghost:south");
 
             EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile, standIns.keySet()));
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile, placeholders.keySet()));
             Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("with the application's own stand-in ids named, those slots are refused")
+                    .as("with the application's own placeholder ids named, those slots are refused")
                     .doesNotContain("ghost:center", "ghost:east", "ghost:south");
             Assertions.assertThat(contentPane.getOpenPlaceholderIds())
                     .as("and the real views still get the slots the file recorded for them")
@@ -803,17 +803,17 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
             Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the restored slots have been adopted")
                     .doesNotContain("chart", "orderDetails", "positionManager");
-            //the save guard is global, and other cells in this JVM leave their own stand-ins open, so this cell closes
+            //the save guard is global, and other cells in this JVM leave their own placeholders open, so this cell closes
             //whatever is still standing in before it asks for a second save. Snapshot first: the loop mutates the very
             //collection the accessor builds.
             final String[] leftovers = contentPane.getOpenPlaceholderIds().toArray(new String[0]);
             for (final String leftover : leftovers) {
-                final AView<?, ?> standIn = view(leftover);
-                if (standIn != null) {
-                    contentPane.removeView(standIn);
+                final AView<?, ?> placeholder = view(leftover);
+                if (placeholder != null) {
+                    contentPane.removeView(placeholder);
                 }
             }
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no stand-in is left in the way of a save")
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no placeholder is left in the way of a save")
                     .isEmpty();
 
             final File secondSave = File.createTempFile("client-swing-ghost-reaccumulated", ".xml");
@@ -823,7 +823,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                 Assertions.assertThat(Boolean.valueOf(secondSave.exists()))
                         .as("the refused-restore session did write a layout").isTrue();
                 Assertions.assertThat(Files.readFileToString(secondSave).contains("ghost:"))
-                        .as("the refused stand-in records are still re-written by the next save")
+                        .as("the refused placeholder records are still re-written by the next save")
                         .isTrue();
             } finally {
                 secondSave.delete();
@@ -848,7 +848,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(kept).as("centre view placed").isNotNull();
         Assertions.assertThat(closed).as("east view placed").isNotNull();
         EventDispatchThreadUtil.invokeAndWait(() -> contentPane.removeView(closed));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no stand-in is involved here").isEmpty();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no placeholder is involved here").isEmpty();
 
         final File layoutFile = File.createTempFile("client-swing-closed-keeps-slot", ".xml");
         Assertions.assertThat(layoutFile.delete()).isTrue();
@@ -856,7 +856,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
             final String xml = Files.readFileToString(layoutFile);
             Assertions.assertThat(xml).as("the view the user closed keeps its place in the file, because the prune"
-                    + " drops only stand-ins this session declared").contains("dock.single.orderDetails");
+                    + " drops only placeholders this session declared").contains("dock.single.orderDetails");
             Assertions.assertThat(xml).as("and the open one is there too").contains("dock.single.chart");
         } finally {
             layoutFile.delete();
@@ -872,7 +872,7 @@ public class PendingPlaceholderSkeletonTest extends ATest {
      * <p>
      * What this cell does NOT pin, stated because an arm showed it: forcing the repair licence inside
      * {@code reapplyRegionsIfSkeletonMode()} leaves it green, because a restored session never reaches that method - the
-     * arriving views are adopted by id and displace no stand-in, and the repair only fires after a displacement. So the
+     * arriving views are adopted by id and displace no placeholder, and the repair only fires after a displacement. So the
      * mutation-sensitive half of "a restored session is never repaired" is the arm-time {@code hasOpenViews()} guard,
      * pinned by {@link #aSessionThatAlreadyHasViewsOpenIsNeverLicensed()}; what this cell owns is the composite: a
      * hand-tuned file, restored, adopted, and still hand-tuned afterwards.
@@ -947,38 +947,38 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         }
     }
     /**
-     * The stand-in's hover text is the channel for the whole phrase: the visible label is deliberately short, so the
+     * The placeholder's hover text is the channel for the whole phrase: the visible label is deliberately short, so the
      * tab tooltip and the hover text of the space itself carry the full reservation - what it is held for, when it
      * opens, and the internal id a support question needs. Asserted on both surfaces, because the tab tooltip goes
      * through the framework ({@code ContentPaneView} feeds {@code setTitleToolTip}) and the panel tooltip is set
      * directly, and only the second one is visible in this fixture.
      */
     @Test
-    public void theStandInSaysWhatItReservesOnHover() throws Exception {
+    public void thePlaceholderSaysWhatItReservesOnHover() throws Exception {
         startFromAnEmptyStation();
         final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        declared.put(PlaceholderView.STAND_IN_PREFIX + "Order Details", WorkingAreaLocation.East);
+        declared.put(PlaceholderView.PLACEHOLDER_PREFIX + "Order Details", WorkingAreaLocation.East);
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
-        final PlaceholderView standIn = (PlaceholderView) view(PlaceholderView.STAND_IN_PREFIX + "Order Details");
-        Assertions.assertThat(standIn).as("the phrase-id stand-in is open").isNotNull();
+        final PlaceholderView placeholder = (PlaceholderView) view(PlaceholderView.PLACEHOLDER_PREFIX + "Order Details");
+        Assertions.assertThat(placeholder).as("the phrase-id placeholder is open").isNotNull();
 
-        final String description = standIn.getDescription();
+        final String description = placeholder.getDescription();
         Assertions.assertThat(description).as("the reservation sentence names the arriving view and its own id")
-                .contains("Order Details").contains(PlaceholderView.STAND_IN_PREFIX + "Order Details");
+                .contains("Order Details").contains(PlaceholderView.PLACEHOLDER_PREFIX + "Order Details");
         Assertions.assertThat(description).as("and it does not fall back to the dead resource-bundle key")
                 .doesNotContain("View.description");
 
-        final String panelToolTip = standIn.getComponent().getToolTipText();
+        final String panelToolTip = placeholder.getComponent().getToolTipText();
         Assertions.assertThat(panelToolTip).as("the reserved space itself answers the same question").isNotNull();
         Assertions.assertThat(panelToolTip).as("house tooltip markup wraps the same sentence")
                 .contains("Order Details");
 
         //the framework channel, asserted where it lands rather than in a screenshot: a live grab of a hover cannot tell
         //the tab tooltip from the panel tooltip when both carry the same sentence, and the pointer sits on the boundary.
-        Assertions.assertThat(standIn.getDockable()).as("the stand-in has a dockable to hang the tooltip on").isNotNull();
+        Assertions.assertThat(placeholder.getDockable()).as("the placeholder has a dockable to hang the tooltip on").isNotNull();
         //the fork the build resolves (1.1.3p1) has no public CDockable interface, so the cast goes through the
         //application-side dockable class the content pane actually creates
-        Assertions.assertThat(((de.invesdwin.context.client.swing.frame.content.ContentPaneDockable) standIn
+        Assertions.assertThat(((de.invesdwin.context.client.swing.frame.content.ContentPaneDockable) placeholder
                 .getDockable()).getTitleToolTip())
                 .as("setTitleToolTip really was fed - the value the framework hands to the tab")
                 .isEqualTo(description);
@@ -997,18 +997,18 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     public void theReservedSpaceIsMarkedWithAGlyphAboveItsWords() throws Exception {
         startFromAnEmptyStation();
         final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        declared.put(PlaceholderView.STAND_IN_PREFIX + "chart", WorkingAreaLocation.Center);
+        declared.put(PlaceholderView.PLACEHOLDER_PREFIX + "chart", WorkingAreaLocation.Center);
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
-        final PlaceholderView standIn = (PlaceholderView) view(PlaceholderView.STAND_IN_PREFIX + "chart");
-        Assertions.assertThat(standIn).as("the stand-in is open").isNotNull();
+        final PlaceholderView placeholder = (PlaceholderView) view(PlaceholderView.PLACEHOLDER_PREFIX + "chart");
+        Assertions.assertThat(placeholder).as("the placeholder is open").isNotNull();
 
         final java.util.List<String> shapes = new java.util.ArrayList<>();
-        collectLabels(standIn.getComponent(), shapes);
+        collectLabels(placeholder.getComponent(), shapes);
         Assertions.assertThat(shapes).as("glyph, then the two words - in that order")
                 .containsExactly("[icon]", "Chart", "waiting for this view");
 
-        Assertions.assertThat(standIn.getIcon()).as("the tab carries the same mark").isNotNull();
-        Assertions.assertThat(Integer.valueOf(standIn.getIcon().getIconWidth()))
+        Assertions.assertThat(placeholder.getIcon()).as("the tab carries the same mark").isNotNull();
+        Assertions.assertThat(Integer.valueOf(placeholder.getIcon().getIconWidth()))
                 .as("and it is scaled, not the raw 256 px export").isBetween(16, 64);
     }
 
@@ -1047,38 +1047,38 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     /**
      * The lookup a registration site uses when it wants to know whether its space is already previewed. Three rules,
      * all of them load-bearing: the id bridge the declaration routes build, the region as a fallback (because a real
-     * view's dockable id is a model-derived composite that can never equal a stand-in id), and the negative case that
+     * view's dockable id is a model-derived composite that can never equal a placeholder id), and the negative case that
      * keeps this from opening something into a region the user is already using for real views.
      */
     @Test
     public void aRegistrationCanAskWhetherItsSpaceIsAlreadyPreviewed() throws Exception {
         startFromAnEmptyStation();
         final Map<String, IWorkingAreaLocation> declared = ILockCollectionFactory.getInstance(false).newLinkedMap();
-        declared.put(PlaceholderView.STAND_IN_PREFIX + "Order Details", WorkingAreaLocation.East);
+        declared.put(PlaceholderView.PLACEHOLDER_PREFIX + "Order Details", WorkingAreaLocation.East);
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(declared));
 
-        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Order Details",
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor(PlaceholderView.PLACEHOLDER_PREFIX + "Order Details",
                 WorkingAreaLocation.East)))
                 .as("the id bridge the declaration route uses answers the question directly").isTrue();
-        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Whatever",
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor(PlaceholderView.PLACEHOLDER_PREFIX + "Whatever",
                 WorkingAreaLocation.East)))
                 .as("and the region answers it even when the id does not match, which is the normal case for a real view")
                 .isTrue();
-        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Whatever",
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor(PlaceholderView.PLACEHOLDER_PREFIX + "Whatever",
                 WorkingAreaLocation.South)))
                 .as("but never for a region nothing is standing in for").isFalse();
-        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(null, WorkingAreaLocation.East)))
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor(null, WorkingAreaLocation.East)))
                 .as("a null id asks by region only - the chart case, whose name is configuration data").isTrue();
 
         //and once the region holds a real view, the question must answer no: a second arriving view is not a preview to
         //fill, and opening on this rule must not turn into opening on every registration forever
         contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                .as("the stand-in was displaced by the arriving view").doesNotContain(
-                        PlaceholderView.STAND_IN_PREFIX + "Order Details");
-        Assertions.assertThat(Boolean.valueOf(contentPane.hasStandInFor(PlaceholderView.STAND_IN_PREFIX + "Whatever",
+                .as("the placeholder was displaced by the arriving view").doesNotContain(
+                        PlaceholderView.PLACEHOLDER_PREFIX + "Order Details");
+        Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor(PlaceholderView.PLACEHOLDER_PREFIX + "Whatever",
                 WorkingAreaLocation.East)))
-                .as("no stand-in left in that region").isFalse();
+                .as("no placeholder left in that region").isFalse();
     }
 
 }

@@ -99,7 +99,7 @@ public class PlaceholderBindingTest extends ATest {
         EventDispatchThreadUtil.invokeAndWait(() -> contentPane.showView(new PlaceholderView(viewId),
                 WorkingAreaLocation.East, false));
         final Map<String, AView<?, ?>> placeholders = contentPane.openViewsByClass(PlaceholderView.class);
-        Assertions.assertThat(placeholders).as("the stand-in is registered").containsKey(viewId);
+        Assertions.assertThat(placeholders).as("the placeholder is registered").containsKey(viewId);
 
         EventDispatchThreadUtil.invokeAndWait(() -> contentPane.showView(new IdKeepingTestModelView(viewId),
                 WorkingAreaLocation.Center, false));

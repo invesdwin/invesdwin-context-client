@@ -38,8 +38,8 @@ public interface IRichApplication {
     IMenuBarConfig newMenuBarConfig();
 
     /**
-     * The spaces this application expects to fill later. Each one names a stand-in by the name its arriving view
-     * announces through {@code AView.getStandInKey()} (NOT a dockable id: a real view's id is often derived from its
+     * The spaces this application expects to fill later. Each one names a placeholder by the name its arriving view
+     * announces through {@code AView.getPlaceholderKey()} (NOT a dockable id: a real view's id is often derived from its
      * model and cannot be computed before the view exists), says which region it previews in, and carries the priority
      * that decides its slot there.
      * <p>
