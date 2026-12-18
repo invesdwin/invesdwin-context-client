@@ -138,7 +138,8 @@ public class PersistentLayoutManager {
      * of this comment credited {@code MissingCDockableStrategy.STORE}, and the mutation arm that flips BOTH of this
      * class's {@code setMissingStrategy(STORE)} sites reddens no cell at all (measured 15:39 today) - the strategy is
      * not what carries the slot back, the file's placeholder records plus the restore loop are. The arm now targets that
-     * loop ({@code no-slot-recreate}), which reddens three cells.
+     * loop ({@code no-slot-recreate}), which reddens eight cells at the 84-cell head (three at the 78-cell head the
+     * comment was written against - the arm's kill-set grew with the cells).
      */
     private volatile Set<String> restoredPlaceholderIds = ILockCollectionFactory.getInstance(true).newLinkedSet();
 
