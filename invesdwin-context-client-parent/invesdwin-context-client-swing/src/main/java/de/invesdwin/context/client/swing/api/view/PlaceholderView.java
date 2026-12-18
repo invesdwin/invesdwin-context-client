@@ -21,14 +21,6 @@ import de.invesdwin.util.swing.HiDPI;
 @ThreadSafe
 public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
-    /**
-     * The id prefix every stand-in declaration in this stack uses - the application's static
-     * {@code getPreliminaryRegions()} and the trading app's dynamic pending-view declaration. It is a shared constant
-     * because the read side has to recognise those ids without knowing which route declared them: a saved layout keeps
-     * the records of stand-ins the real views displaced, and no real view can ever answer to a prefixed id.
-     */
-    public static final String STAND_IN_PREFIX = "pending:";
-
     private static final String CAPTION_TEXT = "waiting for this view";
     private static final int BORDER_PX = 12;
     private static final int PAD_PX = 14;
@@ -39,9 +31,27 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     private static final float GLYPH_ALPHA = 0.3F;
 
     private final String placeholderId;
+    /**
+     * Presentation only. A placeholder id is a real dockable id, and those are often internal composites
+     * ({@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB}); the label is the word the tab and the
+     * hover text show instead. Null means "fall back to the humanised id" - which is all a restored layout can do,
+     * since the file names ids and carries no friendly word.
+     */
+    private volatile String label;
+    /**
+     * The two surfaces the label is drawn on, kept so a later declaration can restate them. Null until the space's
+     * component is built - {@code restateLabel} tolerates that, and the tab is re-stamped by the caller either way.
+     */
+    private volatile JLabel nameLabel;
+    private volatile JPanel spacePanel;
 
     public PlaceholderView(final String placeholderId) {
+        this(placeholderId, null);
+    }
+
+    public PlaceholderView(final String placeholderId, final String label) {
         this.placeholderId = placeholderId;
+        this.label = label;
     }
 
     @Override
@@ -50,9 +60,29 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
+     * Give the space the friendly word a declaration knows and the layout file did not. False when nothing changed, so
+     * the caller can skip re-stamping the tab.
+     */
+    public boolean restateLabel(final String newLabel) {
+        if (newLabel == null || newLabel.equals(label)) {
+            return false;
+        }
+        label = newLabel;
+        if (nameLabel != null) {
+            nameLabel.setText(displayName());
+        }
+        if (spacePanel != null) {
+            //the same sentence the tab tooltip carries, recomputed from the new label
+            Components.setToolTipText(spacePanel, description(), false);
+        }
+        return true;
+    }
+
+    /**
      * The tab shows the human form of the id; the binding key stays the raw id, because that is what
-     * {@code ContentPane.showView} matches a restored or displaced stand-in against. Printing {@code pending:chart} in
-     * a tab is an implementation detail the user has nothing to act on.
+     * {@code ContentPane.showView} matches an arriving view against (the view's own {@code getId()} is the same string).
+     * Printing a composite id like {@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB} in a tab is an
+     * implementation detail the user has nothing to act on - hence the label.
      */
     @Override
     public String getTitle() {
@@ -82,6 +112,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     @Override
     protected JPanel initComponent() {
         final JPanel panel = new JPanel();
+        spacePanel = panel;
         //GridBagLayout with no weights: the grid itself is what gets centred, so the two labels stay adjacent and
         //land in the middle of the reserved space - a stacking layout puts them under the tab strip, and a centred
         //single-slot layout pulls them apart. No filler component, which the binding walker cannot handle.
@@ -93,6 +124,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 BorderFactory.createEmptyBorder(BORDER_PX, PAD_PX, BORDER_PX, PAD_PX)));
 
         final JLabel title = new JLabel(displayName());
+        nameLabel = title;
         title.setFocusable(false);
         title.setHorizontalAlignment(SwingConstants.CENTER);
         title.setForeground(UIManager.getColor("Label.foreground"));
@@ -107,7 +139,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
             captionSize = MIN_CAPTION_FONT_PX;
         }
         caption.setFont(title.getFont().deriveFont(Font.ITALIC, captionSize));
-        //the same ink as the name above it: the quietness of a stand-in comes from the glyph, the size and the
+        //the same ink as the name above it: the quietness of a placeholder comes from the glyph, the size and the
         //italic, not from faded text - disabledForeground rendered as near-white against the station's own panel
         //colour, which read as a disabled control rather than as a reserved space.
         caption.setForeground(UIManager.getColor("Label.foreground"));
@@ -117,7 +149,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         Components.setToolTipText(panel, description(), false);
 
         //the glyph says "this space is kept" before any word is read. Outline, at the house's quiet alpha - not a
-        //spinner: there is no TaskInfo behind a stand-in, so a moving graphic would claim progress that does not exist.
+        //spinner: there is no TaskInfo behind a placeholder, so a moving graphic would claim progress that does not exist.
         final JLabel glyph = new JLabel(PlaceholderViewIcons.SCHEDULE.newIcon(HiDPI.scale(GLYPH_PX), GLYPH_ALPHA));
         glyph.setFocusable(false);
         glyph.setHorizontalAlignment(SwingConstants.CENTER);
@@ -140,7 +172,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     /**
      * The tab icon: the same quiet glyph, at tab scale. The framework draws this from {@code view.getIcon()} when it
      * builds the dockable, and the resource-bundle route it would otherwise use ({@code View.icon}) is as unused here
-     * as {@code View.description} is, so this is the only way a stand-in can look different from a real tab.
+     * as {@code View.description} is, so this is the only way a placeholder can look different from a real tab.
      */
     @Override
     public Icon getIcon() {
@@ -148,7 +180,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * The hover text - on the tab AND on the space itself. This is the channel for the whole phrase, because a stand-in
+     * The hover text - on the tab AND on the space itself. This is the channel for the whole phrase, because a placeholder
      * is the only view in this stack whose visible label is deliberately an abbreviation of what will arrive: the chain
      * is live under the theme this application installs ({@code ContentPaneView} feeds {@code setTitleToolTip} from
      * this method, and in the vendored framework {@code CombinedStackDockComponent.setTooltipAt} hands it to
@@ -164,23 +196,20 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         //line breaks inside HTML - measured live, the newlines simply vanished and the sentences ran into each other.
         //The panel tooltip goes through Components.setToolTipText, which does html-ify, so both surfaces get the
         //same text without either depending on markup here.
-        return "Reserved for [" + displayName() + "] - it opens as soon as that view is ready (stand-in id "
+        return "Reserved for [" + displayName() + "] - it opens as soon as that view is ready (placeholder id "
                 + placeholderId + ")";
     }
 
     /**
-     * {@code pending:orderDetails} becomes {@code Order Details}: the prefix is an internal marker; {@code :},
-     * {@code -}, {@code _}, {@code .} and a space are separators; and a camel-case boundary is a word. Public because
-     * that transformation is exactly what a cell has to pin, and the cells live in another package.
+     * {@code orderDetails} becomes {@code Order Details}: {@code :}, {@code -}, {@code _}, {@code .} and a space are
+     * separators, and a camel-case boundary is a word. Only the fallback path uses it - a declaration with a label shows
+     * the label - so it is a legibility net, not an identity rule. Public because that transformation is exactly what a
+     * cell has to pin, and the cells live in another package.
      */
-
     public static String displayName(final String placeholderId) {
-        final String stripped = placeholderId.startsWith(STAND_IN_PREFIX)
-                ? placeholderId.substring(STAND_IN_PREFIX.length())
-                : placeholderId;
-        final StringBuilder out = new StringBuilder(stripped.length() + 8);
-        for (int i = 0; i < stripped.length(); i++) {
-            final char c = stripped.charAt(i);
+        final StringBuilder out = new StringBuilder(placeholderId.length() + 8);
+        for (int i = 0; i < placeholderId.length(); i++) {
+            final char c = placeholderId.charAt(i);
             if (c == ':' || c == '-' || c == '_' || c == '.' || c == ' ') {
                 if (out.length() > 0 && out.charAt(out.length() - 1) != ' ') {
                     out.append(' ');
@@ -192,7 +221,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 out.append(Character.toUpperCase(c));
                 continue;
             }
-            if (Character.isUpperCase(c) && !Character.isUpperCase(stripped.charAt(i - 1))) {
+            if (Character.isUpperCase(c) && !Character.isUpperCase(placeholderId.charAt(i - 1))) {
                 out.append(' ');
             }
             out.append(c);
@@ -201,6 +230,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     private String displayName() {
-        return displayName(placeholderId);
+        return label != null ? label : displayName(placeholderId);
     }
 }

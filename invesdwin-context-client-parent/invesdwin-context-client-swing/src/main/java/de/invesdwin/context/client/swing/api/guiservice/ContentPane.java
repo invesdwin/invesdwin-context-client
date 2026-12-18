@@ -51,7 +51,7 @@ public class ContentPane {
     private de.invesdwin.context.client.swing.frame.content.ContentPaneView contentPaneView;
 
     /**
-     * Whether this session declared its own first-start stand-ins (see {@link #enterSkeletonMode()}).
+     * Whether this session declared its own first-start placeholders (see {@link #enterSkeletonMode()}).
      */
     @GuardedBy("@EventDispatchThread")
     private boolean skeletonMode;
@@ -107,7 +107,7 @@ public class ContentPane {
 
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reset() {
-        //the repair licence is tied to stand-ins that no longer exist once the content area is torn down: leaving it
+        //the repair licence is tied to placeholders that no longer exist once the content area is torn down: leaving it
         //set would let a later displacement flatten an arrangement that has nothing to do with the skeleton
         skeletonMode = false;
         regionsReapplyQueued = false;
@@ -118,11 +118,13 @@ public class ContentPane {
     }
 
     /**
-     * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
-     * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
-     * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
-     * {@code PersistentLayoutManager.saveLayout}). A placeholder that the arriving view DOES bind to is adopted instead
-     * and never reaches this path.
+     * A placeholder stands in for whatever opens in its region. A view that binds to one - which is every declared
+     * placeholder, since a declaration now names the dockable id the arriving view itself carries - is ADOPTED by
+     * {@code AView.replaceView} further up and never reaches here, keeping the placeholder's split node, leaf and tab
+     * position. This path is the fallback for a view that arrives in a region someone else reserved and matches nothing
+     * by id: there the leftovers have to go, or they sit next to the real panel for the rest of the session, and a frame
+     * with a placeholder still open is one whose layout is never saved (see
+     * {@code PersistentLayoutManager.saveLayout}).
      */
     private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
         if (view instanceof PlaceholderView) {
@@ -144,7 +146,52 @@ public class ContentPane {
     }
 
     /**
-     * Drops every stand-in still open in the content area and answers how many went. Called by the restore path when a
+     * Closes the placeholders THIS route declared and no longer plans, and answers how many went. The application's
+     * registration pass calls it on every pass with both sets: {@code plannedIds} are the dockable ids it intends to
+     * open now, {@code ownedIds} every space the session may reclaim - the previews it declared itself, plus the slots
+     * the last restore pre-created (the library hands that set out because a walk is the only pass that runs after the
+     * registrations are known). A configuration change (a strategy stopped, a chart hidden, a different connection set)
+     * leaves its preview standing in the frame, and one open placeholder this session declared makes every later save
+     * refuse ({@code PersistentLayoutManager.saveLayout}).
+     * <p>
+     * The provenance filter is not a nicety. A placeholder the walk declared is its own leftover and can be closed at
+     * any pass; a slot from the file may still be waiting for a view that has not registered, and at declaration time
+     * the pass cannot tell "not yet" from "never" - so closing everything unclaimed would throw away the arrangement
+     * the file recorded. That is why the caller adds the restore's slots only from a pass that has a plan, and why a
+     * space nobody owns stays until a real view fills it.
+     * <p>
+     * Either set missing refuses the whole call rather than purging: "I do not know my plan" and "I plan nothing" must
+     * not have the same effect on somebody's frame. {@link #removeOpenPlaceholders()} stays the explicit verb for
+     * closing every preview.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public int pruneUnclaimedPlaceholders(final Set<String> plannedIds, final Set<String> ownedIds) {
+        if (plannedIds == null || ownedIds == null) {
+            LOG.warn("Not pruning placeholders: planned ids [%s], owned ids [%s] - a caller that cannot name both"
+                    + " must not clear the frame.", plannedIds != null ? "given" : "null",
+                    ownedIds != null ? "given" : "null");
+            return 0;
+        }
+        int dropped = 0;
+        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
+            if (!(view instanceof PlaceholderView)) {
+                continue;
+            }
+            if (!ownedIds.contains(view.getId())) {
+                //not this route's preview: it came from the file, or from another declaration route
+                continue;
+            }
+            if (plannedIds.contains(view.getId())) {
+                continue;
+            }
+            removeView(view);
+            dropped++;
+        }
+        return dropped;
+    }
+
+    /**
+     * Drops every placeholder still open in the content area and answers how many went. Called by the restore path when a
      * running session applies a layout: the file names slots for views that session may never open, and a placeholder
      * that stays open blocks the pending-placeholder guard, so the arrangement the user just applied would never reach
      * disk again. A start that has not seen its views yet keeps them - that is what the placeholder pass is for.
@@ -161,9 +208,9 @@ public class ContentPane {
         return dropped;
     }
 
-/**
-     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
-     */
+/**
+     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
+     */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public boolean hasOpenViews() {
         return !id_visibleView.isEmpty();
@@ -187,12 +234,37 @@ public class ContentPane {
     }
 
     /**
-     * Called by {@code PersistentLayoutManager.preparePlaceholders} when an application declares stand-ins of its own.
+     * Hand a space that already stands in the label the session now knows, and re-stamp its tab with it. A layout file
+     * records ids and no friendly word, so every restored placeholder starts out reading as its own composite key; the
+     * declaration that does know the word must not have to choose between skipping the space (it is already open) and
+     * leaving that key on screen.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void restatePlaceholderLabel(final String placeholderId, final String label) {
+        if (placeholderId == null || label == null) {
+            return;
+        }
+        final AView<?, ?> view = findView(placeholderId);
+        if (!(view instanceof PlaceholderView)) {
+            return;
+        }
+        final PlaceholderView placeholder = (PlaceholderView) view;
+        if (!placeholder.restateLabel(label)) {
+            return;
+        }
+        final IDockable dockable = placeholder.getDockable();
+        if (dockable instanceof ContentPaneDockable) {
+            ((ContentPaneDockable) dockable).restampChromeFrom(placeholder);
+        }
+    }
+
+    /**
+     * Called by {@code PersistentLayoutManager.preparePlaceholders} when an application declares placeholders of its own.
      * It is what licenses {@link #reapplyRegionsIfSkeletonMode()}, and the condition is the whole safety of that
-     * repair: a session that restored a saved arrangement, or that is asked to declare stand-ins once its views are
+     * repair: a session that restored a saved arrangement, or that is asked to declare placeholders once its views are
      * already on screen, has real geometry that the repair would flatten back to the enum's programmed ratios
      * ({@code WorkingAreaLocation} RATIO_EAST 0.3 / RATIO_SOUTH 0.3). So the licence is granted only while the content
-     * area is genuinely free, and it is withdrawn the moment the stand-ins it was armed for are gone.
+     * area is genuinely free, and it is withdrawn the moment the placeholders it was armed for are gone.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void enterSkeletonMode() {
@@ -207,7 +279,7 @@ public class ContentPane {
 
     /**
      * Whether this session currently holds the repair licence. Public for the cells: the two bounds of that licence
-     * (never on a restored session, never after its stand-ins are gone) have no geometric signature in the fixture -
+     * (never on a restored session, never after its placeholders are gone) have no geometric signature in the fixture -
      * the same regions come out either way - so this is what can honestly be asserted.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
@@ -216,13 +288,33 @@ public class ContentPane {
     }
 
     /**
-     * A stand-in a real view displaces leaves the region structure broken: the centre leaf takes the full width and the
+     * The region-repair licence exists so that a batch of previews can give way to the real arrangement when the last
+     * of them drains. Its only withdrawal site was the displacement arm - the route this design now routes arrivals
+     * away from, because an arrival that matches its own id never displaces anything. Without a withdrawal on the
+     * adoption path the licence stays armed for the rest of the session, and the first later fallback arrival drains
+     * the batch and re-deploys the whole station: dividers the user moved, gone. Measured as reachable by the review
+     * panel's lock-order lens; pinned by the cell that opens a previewed space and then a non-previewed one.
+     */
+    private void withdrawSkeletonLicenceIfBatchDrained() {
+        if (!skeletonMode) {
+            return;
+        }
+        if (!getOpenPlaceholderIds().isEmpty()) {
+            return;
+        }
+        skeletonMode = false;
+        LOG.info("Withdrawing the region-repair licence: the placeholder batch drained by adoption with nothing"
+                + " displaced, so no re-apply is owed.");
+    }
+
+    /**
+     * A placeholder a real view displaces leaves the region structure broken: the centre leaf takes the full width and the
      * other regions fall to a tab-height strip. Measured, not inferred - after one displacement per region, centre
-     * 1006x232 and the other two 1006x180, where the same three views placed without stand-ins measure 700x445,
-     * 296x445 and 1006x180; the same sequence with one re-apply at the end measures exactly the no-stand-in numbers.
+     * 1006x232 and the other two 1006x180, where the same three views placed without placeholders measure 700x445,
+     * 296x445 and 1006x180; the same sequence with one re-apply at the end measures exactly the no-placeholder numbers.
      * Ordering the calls the other way round (place first, then remove) changes nothing.
      * <p>
-     * It fires once per declaration batch - when the last stand-in of that batch is displaced - and then withdraws the
+     * It fires once per declaration batch - when the last placeholder of that batch is displaced - and then withdraws the
      * licence, so a live start pays one station re-deploy rather than one per arriving view, and nothing the user did
      * after the preview completed can be reset by it.
      */
@@ -231,11 +323,11 @@ public class ContentPane {
             return;
         }
         if (!getOpenPlaceholderIds().isEmpty()) {
-            //wait for the last stand-in of the batch: the arrangement is not complete mid-start anyway, and repairing
+            //wait for the last placeholder of the batch: the arrangement is not complete mid-start anyway, and repairing
             //per arrival would re-deploy the station once per view
             return;
         }
-        //the licence lives exactly as long as the stand-ins it was armed for. A view the user opens minutes into a
+        //the licence lives exactly as long as the placeholders it was armed for. A view the user opens minutes into a
         //session must not reset the dividers they have moved in the meantime.
         skeletonMode = false;
         if (regionsReapplyQueued) {
@@ -246,7 +338,7 @@ public class ContentPane {
             regionsReapplyQueued = false;
             //the marker a live run reads to tell a previewed session from a restored one: a restored session never
             //arms the licence, so this line is absent there. Without it the distinction is only visible geometrically.
-            LOG.info("Re-applying the programmed regions: the stand-in batch has drained and [%s] views are now in"
+            LOG.info("Re-applying the programmed regions: the placeholder batch has drained and [%s] views are now in"
                     + " place.", Integer.valueOf(id_visibleView.size()));
             reapplyRegions();
         });
@@ -362,18 +454,18 @@ public class ContentPane {
     }
 
     /**
-     * Whether a stand-in is already on screen for a view that is only now becoming available. Matched first by the id
-     * bridge the declaration routes use ({@code PlaceholderView.STAND_IN_PREFIX + the application's view id}), then by
-     * the region it would take - those are the only two identification rules that exist, because a real view's dockable
-     * id is a model-derived composite and never equals a stand-in id. A null {@code standInId} asks by region only -
-     * that is the chart case, where the name is per-chart configuration and identifies nothing.
+     * Whether a space is already on screen for a view that is only now becoming available. Matched first by the
+     * placeholder's id - a declaration names the dockable id the arriving view will itself carry, so this is the same
+     * identity {@code showView} adopts on - then by any placeholder standing in the region it would take. The region
+     * fallback is what keeps the answer true for a slot restored from a layout file under an id this session has not
+     * planned yet, and it is also why a null {@code placeholderId} is allowed: it asks by region only.
      * <p>
      * Annotated on purpose: the map it reads is explicitly not thread-safe and the plain {@code findView} answers on
      * the caller's thread. A registration site is rarely the EDT, so the hop is the point.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
-    public boolean hasStandInFor(final String standInId, final IWorkingAreaLocation location) {
-        if (standInId != null && id_visibleView.get(standInId) instanceof PlaceholderView) {
+    public boolean hasPlaceholderFor(final String placeholderId, final IWorkingAreaLocation location) {
+        if (placeholderId != null && id_visibleView.get(placeholderId) instanceof PlaceholderView) {
             return true;
         }
         for (final AView<?, ?> candidate : id_visibleView.values()) {
@@ -468,6 +560,21 @@ public class ContentPane {
                     class_id_visibleView.get(view.getClass()).put(view.getDockableUniqueId(), view);
                     id_visibleView.put(view.getDockableUniqueId(), view);
                     final IDockable dockable = view.getDockable();
+                    if (dockable instanceof ContentPaneDockable) {
+                        //The tab's text, glyph and hover text were stamped when the dockable was built - for the
+                        //placeholder that stood here. Adoption hands that SAME dockable to the arriving view, so the
+                        //stamp has to move with it: a filled space that still reads "Reserved for ..." advertises a
+                        //reservation the frame has already honoured, and nothing else in the session takes it back.
+                        ((ContentPaneDockable) dockable).restampChromeFrom(view);
+                    }
+                    if (existingView instanceof PlaceholderView) {
+                        //scoped to a real reservation, so this line is an adoption census for a live run - the arm can
+                        //also be taken by a replacement between two live views, which says nothing about reserved
+                        //spaces and must not read as one.
+                        LOG.info("Adopting the space reserved for [%s]: the arriving view keeps its split node, leaf"
+                                + " and tab position.", view.getId());
+                        withdrawSkeletonLicenceIfBatchDrained();
+                    }
                     dockable.requestFocus();
                     returnView = view;
                 } else {

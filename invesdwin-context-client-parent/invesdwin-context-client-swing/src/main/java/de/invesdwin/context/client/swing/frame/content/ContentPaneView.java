@@ -246,7 +246,7 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
      * that is the one writer that refuses to persist a skeleton while placeholders are still open and that leaves a log
      * line either way. The version this replaces wrote the file itself and swallowed the failure in an empty catch, so
      * "nothing happened" was indistinguishable from "saved" and a hand save during the early UI could persist the
-     * stand-ins over the user's arrangement.
+     * placeholders over the user's arrangement.
      */
     public void handSaveLayout() {
         final PersistentLayoutManager layoutManager = GuiService.get().getPersistentLayoutManager();

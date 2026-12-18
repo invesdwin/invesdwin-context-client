@@ -2,12 +2,10 @@ package de.invesdwin.context.client.swing.api;
 
 import java.awt.Dimension;
 import java.util.Locale;
-import java.util.Map;
 
 import de.invesdwin.context.client.swing.api.exit.AMainFrameCloseOperation;
 import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.menu.IMenuBarConfig;
-import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
 
 public interface IRichApplication {
 
@@ -36,17 +34,6 @@ public interface IRichApplication {
     Dimension getInitialFrameSize();
 
     IMenuBarConfig newMenuBarConfig();
-
-    /**
-     * The regions this application is expected to fill, keyed by a stand-in name (the key is NOT a dockable id: a
-     * real view's id is often derived from its model and cannot be computed before the view exists). Used only when
-     * the content area is otherwise free - a saved layout already names its own dockables, and views that have
-     * arrived are better than placeholders. It is what lets a first start preview the arrangement instead of an
-     * empty frame.
-     */
-    default Map<String, IWorkingAreaLocation> getPreliminaryRegions() {
-        return Map.of();
-    }
 
     void initializeDone();
 

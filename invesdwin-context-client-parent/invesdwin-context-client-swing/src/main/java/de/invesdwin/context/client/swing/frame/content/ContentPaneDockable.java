@@ -56,6 +56,21 @@ public class ContentPaneDockable extends DefaultSingleCDockable implements IDock
         return getTitleText();
     }
 
+    /**
+     * Re-applies the three stamps the framework took from the view at creation ({@code ContentPaneView.addView}: title
+     * text, tab glyph, hover text) from a view that has just taken this dockable over. The icon setter is the only
+     * route to the glyph after construction - the constructor path is gone by then.
+     */
+    public void restampChromeFrom(final AView<?, ?> view) {
+        String title = view.getTitle();
+        if (title == null) {
+            title = getUniqueId();
+        }
+        setTitleText(title);
+        setTitleToolTip(view.getDescription());
+        setTitleIcon(view.getIcon());
+    }
+
     @Override
     public JComponent getComponent() {
         return (JComponent) getContentPane().getComponent(0);

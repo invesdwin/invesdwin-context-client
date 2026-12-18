@@ -470,9 +470,9 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             Assertions.assertThat(layoutFile.exists()).as("the good arrangement is on disk first").isTrue();
             final String good = Files.readFileToString(layoutFile);
 
-            //a stand-in now open means the arrangement on screen is incomplete: pressing Ctrl+S here must leave the
+            //a placeholder now open means the arrangement on screen is incomplete: pressing Ctrl+S here must leave the
             //file alone, exactly as the auto-save does when the frame is hidden during the early UI
-            contentPane.showView(new PlaceholderView("pending:late"), WorkingAreaLocation.South, false);
+            contentPane.showView(new PlaceholderView("aSlotNothingWillFill"), WorkingAreaLocation.South, false);
             EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
             Assertions.assertThat(Files.readFileToString(layoutFile))
                     .as("the guard refused, so the file still holds the arrangement it had").isEqualTo(good);
@@ -517,13 +517,11 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
      * replace the user's file with its skeleton.
      */
     @Test
-    public void theTeardownSaveRefusesWhileAStandInStillHoldsASlot() throws Exception {
+    public void theTeardownSaveRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("a stand-in is open").isNotEmpty();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("a placeholder is open").isNotEmpty();
 
         final File file = File.createTempFile("client-swing-teardown-pending", ".xml");
         Assertions.assertThat(file.delete()).isTrue();
@@ -586,7 +584,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /**
      * A named layout is a file of its own next to the automatic one, written by the same path - so every guard the
-     * default file has (version stamp, stand-in refusal, atomic publish) applies to it unchanged, and there is no
+     * default file has (version stamp, placeholder refusal, atomic publish) applies to it unchanged, and there is no
      * second persistence route that could drift away from the first.
      */
     @Test
@@ -828,12 +826,10 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /** The guard inside saveLayout itself, not only the one the named verb adds for the user's sake. */
     @Test
-    public void theSharedWriterRefusesWhileAStandInStillHoldsASlot() throws Exception {
+    public void theSharedWriterRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         final File file = File.createTempFile("client-swing-shared-writer-pending", ".xml");
         Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
         try {
@@ -867,12 +863,10 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /** The pending-placeholder guard is shared with the automatic saves; what an explicit verb adds is the answer. */
     @Test
-    public void aNamedSaveIsRefusedWhileAStandInStillHoldsASlot() throws Exception {
+    public void aNamedSaveIsRefusedWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         final String name = "Refused Cell";
         final File target = NamedLayouts.getFile(name);
         final boolean[] saved = new boolean[1];
@@ -956,9 +950,9 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /**
      * A named layout applied over a session whose views are already open must not tear those views out and leave a
-     * preview in their place. The restore pre-creates a stand-in per recorded id, and the content area recognises the
+     * preview in their place. The restore pre-creates a placeholder per recorded id, and the content area recognises the
      * collision with a live view of the same id and keeps the live one. Pinned by geometry and by the absence of open
-     * stand-ins, because "a tab with the same title" would also be true of a preview.
+     * placeholders, because "a tab with the same title" would also be true of a preview.
      */
     @Test
     public void applyingALayoutOverAnOpenSessionKeepsTheViewsThatAreOpen() throws Exception {
@@ -979,7 +973,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     + DockingTestMeasurements.describe(before) + " after" + DockingTestMeasurements.describe(after))
                     .isEqualTo(before);
             Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("no stand-in left standing over a live view").isEmpty();
+                    .as("no placeholder left standing over a live view").isEmpty();
         } finally {
             target.delete();
         }
@@ -1025,7 +1019,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     .isCloseTo(Long.valueOf(controlSouth),
                             org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
             Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("and no stand-in is left standing for it").isEmpty();
+                    .as("and no placeholder is left standing for it").isEmpty();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayoutAtomically(afterApply, "after the drop"));
             Assertions.assertThat(Boolean.valueOf(afterApply.isFile()))
                     .as("and the session can save again - the point of dropping the slot").isTrue();
@@ -1038,7 +1032,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     /**
      * The same file, two moments: at a start the slots the file names stay as previews until their views arrive - that
      * is what the placeholder pass exists for - and in a running session a slot nothing fills is dropped, because an
-     * open stand-in keeps the pending-placeholder guard from ever letting the session save again. Pinned as a pair: the
+     * open placeholder keeps the pending-placeholder guard from ever letting the session save again. Pinned as a pair: the
      * difference between the two is the whole policy.
      */
     @Test
@@ -1101,12 +1095,10 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /** The shared guard applies to the timer too: a start that has not seen its views must not overwrite the file. */
     @Test
-    public void theAutosavePassRefusesWhileAStandInStillHoldsASlot() throws Exception {
+    public void theAutosavePassRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> standIns =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        standIns.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(standIns));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         final File file = File.createTempFile("client-swing-autosave-pending", ".xml");
         Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
         try {
