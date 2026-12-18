@@ -1051,7 +1051,10 @@ public class PersistentLayoutManager {
      * (dots inside an id are encoded as {@code \.}), and that is only pinnable at this seam.
      */
     static Set<String> extractPlaceholders(final File layoutFile) {
-        final Set<String> result = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        //The set returned here becomes the LIVE provenance book at :712 (restoreLayout assigns it straight to
+        //restoredPlaceholderIds), where both declaration routes write and the EDT reads it - so it must come from
+        //the thread-safe factory; the unsafe one was measured reachable again on every restore (review panel 18:0x).
+        final Set<String> result = ILockCollectionFactory.getInstance(true).newLinkedSet();
 
         try {
             final DocumentBuilderFactory dbFactory = DocumentBuilderFactory.newInstance();
