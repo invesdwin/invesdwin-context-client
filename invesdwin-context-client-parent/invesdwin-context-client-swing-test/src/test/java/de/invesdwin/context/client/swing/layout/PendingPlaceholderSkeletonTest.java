@@ -1433,6 +1433,10 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                         new PendingRegion("pending:Trade Alerts", WorkingAreaLocation.South),
                         new PendingRegion("PositionManagerView - Position Manager - INV_X:IB",
                                 WorkingAreaLocation.East))));
+        //close them all before the seed save: an open declared preview would make the guard refuse the write (the
+        //next cell owns that law), and CLOSED-but-remembered is exactly the live state whose records cycle - the
+        //run-2 file carried the `pending:` names through ten saves that all happened after the walk had closed them.
+        EventDispatchThreadUtil.invokeAndWait(() -> Integer.valueOf(contentPane.removeOpenPlaceholders()));
         final File seeded = File.createTempFile("client-swing-retired-seed", ".xml");
         Assertions.assertThat(Boolean.valueOf(seeded.delete())).isTrue();
         final File again = File.createTempFile("client-swing-retired-after", ".xml");

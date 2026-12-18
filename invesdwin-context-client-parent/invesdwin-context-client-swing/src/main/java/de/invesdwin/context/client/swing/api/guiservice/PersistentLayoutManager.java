@@ -1156,9 +1156,14 @@ public class PersistentLayoutManager {
                 boolean remove = false;
                 for (final String attribute : new String[] {"key", "id"}) {
                     if (item instanceof Element && ((Element) item).hasAttribute(attribute)) {
-                        //attribute values carry the RAW id (spaces and colons unencoded, unlike the element text)
+                        //attribute spellings differ by element: <child key="single pending:…"> carries the raw id while
+                        //the <entry id="single pending\:…"> location map keeps the ESCAPED one (measured in the cell -
+                        //matching only the raw form left the entry alive and the next save re-emitted the record). So
+                        //decode the segment before testing it.
                         final String value = ((Element) item).getAttribute(attribute);
-                        if (value.startsWith("single " + RETIRED_PLACEHOLDER_PREFIX)) {
+                        if (value.startsWith("single ")
+                                && Path.decodeSegment(value.substring("single ".length()))
+                                        .startsWith(RETIRED_PLACEHOLDER_PREFIX)) {
                             remove = true;
                         }
                     }
