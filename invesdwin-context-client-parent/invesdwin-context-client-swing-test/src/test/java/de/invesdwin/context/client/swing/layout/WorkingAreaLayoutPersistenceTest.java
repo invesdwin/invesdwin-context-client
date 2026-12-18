@@ -472,7 +472,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
             //a placeholder now open means the arrangement on screen is incomplete: pressing Ctrl+S here must leave the
             //file alone, exactly as the auto-save does when the frame is hidden during the early UI
-            contentPane.showView(new PlaceholderView("pending:late"), WorkingAreaLocation.South, false);
+            contentPane.showView(new PlaceholderView("aSlotNothingWillFill"), WorkingAreaLocation.South, false);
             EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
             Assertions.assertThat(Files.readFileToString(layoutFile))
                     .as("the guard refused, so the file still holds the arrangement it had").isEqualTo(good);
@@ -519,10 +519,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     @Test
     public void theTeardownSaveRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> placeholders =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        placeholders.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("a placeholder is open").isNotEmpty();
 
         final File file = File.createTempFile("client-swing-teardown-pending", ".xml");
@@ -830,10 +828,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     @Test
     public void theSharedWriterRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> placeholders =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        placeholders.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         final File file = File.createTempFile("client-swing-shared-writer-pending", ".xml");
         Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
         try {
@@ -869,10 +865,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     @Test
     public void aNamedSaveIsRefusedWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> placeholders =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        placeholders.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         final String name = "Refused Cell";
         final File target = NamedLayouts.getFile(name);
         final boolean[] saved = new boolean[1];
@@ -1103,10 +1097,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     @Test
     public void theAutosavePassRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
         startFromAnEmptyStation();
-        final java.util.Map<String, de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation> placeholders =
-                de.invesdwin.util.collections.factory.ILockCollectionFactory.getInstance(false).newLinkedMap();
-        placeholders.put("pending:chart", WorkingAreaLocation.Center);
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(placeholders));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
+                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
         final File file = File.createTempFile("client-swing-autosave-pending", ".xml");
         Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
         try {

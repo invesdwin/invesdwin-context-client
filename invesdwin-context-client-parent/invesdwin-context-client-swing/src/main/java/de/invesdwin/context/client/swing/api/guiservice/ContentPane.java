@@ -118,12 +118,13 @@ public class ContentPane {
     }
 
     /**
-     * A declared placeholder stands in for whatever opens in its region. When a view arrives that does not bind to a
-     * placeholder by id, the placeholders of that region are dropped - otherwise they would sit next to the real panel
-     * for the rest of the session, and a frame with a placeholder still open is one whose layout is never saved (see
-     * {@code PersistentLayoutManager.saveLayout}). A placeholder the arriving view was named for is closed by
-     * {@link #removePlaceholderFor} instead of dragging the rest of the region down with it, and a placeholder whose id the
-     * arriving view itself carries is adopted and never reaches this path at all.
+     * A placeholder stands in for whatever opens in its region. A view that binds to one - which is every declared
+     * placeholder, since a declaration now names the dockable id the arriving view itself carries - is ADOPTED by
+     * {@code AView.replaceView} further up and never reaches here, keeping the placeholder's split node, leaf and tab
+     * position. This path is the fallback for a view that arrives in a region someone else reserved and matches nothing
+     * by id: there the leftovers have to go, or they sit next to the real panel for the rest of the session, and a frame
+     * with a placeholder still open is one whose layout is never saved (see
+     * {@code PersistentLayoutManager.saveLayout}).
      */
     private int removeRegionPlaceholders(final IWorkingAreaLocation location, final AView<?, ?> view) {
         if (view instanceof PlaceholderView) {
@@ -142,6 +143,40 @@ public class ContentPane {
             }
         }
         return displaced;
+    }
+
+    /**
+     * Closes every placeholder whose id is not in {@code claimedIds}, and answers how many went. The application's
+     * registration pass calls this with the dockable ids it now intends to open: a slot restored from a saved layout, or
+     * declared by a configuration this session has since dropped, names a view that will never arrive, and one open
+     * placeholder makes every later save refuse ({@code PersistentLayoutManager.saveLayout}). It cannot be decided any
+     * earlier - at restore time no strategy or connection has registered yet, so the set of ids this session will produce
+     * does not exist - which is what makes the declaration pass, not the file, the place where the answer is known.
+     * <p>
+     * A null {@code claimedIds} refuses rather than purging: "I do not know my planned ids" and "I plan nothing"
+     * must not have the same effect on somebody's frame.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public int pruneUnclaimedPlaceholders(final Set<String> claimedIds) {
+        int dropped = 0;
+        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
+        if (claimedIds == null) {
+            //fail closed: a caller that cannot name the ids it plans must not clear the frame. The explicit
+            //verb for closing every preview is removeOpenPlaceholders().
+            LOG.warn("Not pruning placeholders: no planned ids given.");
+            return 0;
+        }
+        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
+            if (!(view instanceof PlaceholderView)) {
+                continue;
+            }
+            if (claimedIds.contains(view.getId())) {
+                continue;
+            }
+            removeView(view);
+            dropped++;
+        }
+        return dropped;
     }
 
     /**
@@ -363,11 +398,11 @@ public class ContentPane {
     }
 
     /**
-     * Whether a placeholder is already on screen for a view that is only now becoming available. Matched first by the id
-     * bridge the declaration routes use ({@code PlaceholderView.PLACEHOLDER_PREFIX + the application's view id}), then by
-     * the region it would take - those are the only two identification rules that exist, because a real view's dockable
-     * id is a model-derived composite and never equals a placeholder id. A null {@code placeholderId} asks by region only -
-     * that is the chart case, where the name is per-chart configuration and identifies nothing.
+     * Whether a space is already on screen for a view that is only now becoming available. Matched first by the
+     * placeholder's id - a declaration names the dockable id the arriving view will itself carry, so this is the same
+     * identity {@code showView} adopts on - then by any placeholder standing in the region it would take. The region
+     * fallback is what keeps the answer true for a slot restored from a layout file under an id this session has not
+     * planned yet, and it is also why a null {@code placeholderId} is allowed: it asks by region only.
      * <p>
      * Annotated on purpose: the map it reads is explicitly not thread-safe and the plain {@code findView} answers on
      * the caller's thread. A registration site is rarely the EDT, so the hop is the point.
@@ -400,39 +435,6 @@ public class ContentPane {
             return null;
         }
         return id_visibleView.get(id);
-    }
-
-    /**
-     * The placeholder reserved for this arriving view, if the application declared one. Declaration routes key it by the
-     * application-level name ({@code PlaceholderView.placeholderId(AView.getPlaceholderKey())}), because a product's view ids
-     * are model-derived composites that cannot be computed before the view exists.
-     */
-    private AView<?, ?> findPlaceholder(final AView<?, ?> view) {
-        final String placeholderKey = view.getPlaceholderKey();
-        if (placeholderKey == null) {
-            return null;
-        }
-        return findView(PlaceholderView.placeholderId(placeholderKey));
-    }
-
-    /**
-     * Closes the placeholder reserved for this view and answers how many placeholders gave way. A view that announces a key
-     * with a space reserved under that name displaces exactly that one - the siblings in the same region are still
-     * waiting for their own views. A view with no key, or whose name nothing was reserved under, falls back to the
-     * region rule: every placeholder in its region gives way, because a leftover placeholder blocks every later save.
-     * <p>
-     * Displacing keeps the arriving view's OWN dockable id, unlike the id route where a restored placeholder and the
-     * real view share a name. That is deliberate and it was learned the hard way: reusing the placeholder's dockable
-     * moves the view under the prefixed id, that id is what the layout file records, and {@code restoreLayout} refuses
-     * prefixed ids as ghosts - so an adopting bridge would cost every such view its saved slot on the next start.
-     */
-    private int removePlaceholderFor(final AView<?, ?> view, final IWorkingAreaLocation location) {
-        final AView<?, ?> placeholder = findPlaceholder(view);
-        if (placeholder instanceof PlaceholderView) {
-            removeView(placeholder);
-            return 1;
-        }
-        return removeRegionPlaceholders(location, view);
     }
 
     public <M extends AModel> AView<M, ?> findView(final M model) {
@@ -513,7 +515,7 @@ public class ContentPane {
                     returnView = view;
                 }
             } else {
-                final int displaced = removePlaceholderFor(view, location);
+                final int displaced = removeRegionPlaceholders(location, view);
                 addView(view, location);
                 if (displaced > 0) {
                     reapplyRegionsIfSkeletonMode();

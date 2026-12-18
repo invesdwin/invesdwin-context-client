@@ -7,6 +7,7 @@ import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -179,36 +180,6 @@ public class PersistentLayoutManager {
 
 
     /**
-     * Puts one placeholder into each region whose view has not arrived yet, and keeps those slots alive. This is the
-     * first-start case: with no saved layout there is nothing to restore, and an early frame would otherwise be an
-     * empty grey area for the whole of initialisation. The declaration comes from the application
-     * ({@code IRichApplication.getPendingRegions()}), which is the only thing that knows which of its views are still
-     * pending; what the platform owns is what is done with the list - see {@link #declarePendingRegions(Iterable)}.
-     *
-     * Declares the skeleton, but only when the content area is genuinely free: a session that restored a
-     * layout already has its placeholders, and a session whose views already opened needs neither. Without that guard
-     * the two sources of placeholders (a saved layout's ids and the application's declared regions) would fight over the
-     * same regions.
-     */
-    public void prepareSkeletonIfAreaIsFree(final List<PendingRegion> pendingRegions) {
-        if (pendingRegions.isEmpty()) {
-            //worth the line: without it, "the application declared nothing" and "this code never ran" look identical in
-            //a run log - which is exactly how a first-start preview can silently fail to appear
-            LOG.info("No pending regions declared by this application - the early frame stays empty until a view"
-                    + " opens.");
-            return;
-        }
-        if (contentPane.hasOpenViews()) {
-            LOG.info("Not preparing the preliminary skeleton: the content area already has views open (placeholders:"
-                    + " [%s]).", contentPane.getOpenPlaceholderIds());
-            return;
-        }
-        LOG.info("Preparing the preliminary skeleton for [%s] declared regions.",
-                Integer.valueOf(pendingRegions.size()));
-        declarePendingRegions(pendingRegions);
-    }
-
-    /**
      * The platform half of the pending-region feature. One placeholder per space the application expects to fill later,
      * ordered by priority (the sort is stable, so an equal priority keeps the sequence the application wrote - a leaf's
      * tabs can be ordered without inventing a number per view), de-duplicated by placeholder id, and never stacked on a
@@ -218,9 +189,10 @@ public class PersistentLayoutManager {
      * model is created), so the walk runs more than once per session, and a second placeholder in a region whose first
      * one is still waiting would reserve the same space twice.
      * <p>
-     * A region with no key or no location is skipped rather than guessed: an unplaced space has no slot to reserve,
+     * A region with no id or no location is skipped rather than guessed: an unplaced space has no slot to reserve,
      * and defaulting it to the centre would fight the application's own layout. The arrival side is the other half of
-     * this contract - {@code AView.getPlaceholderKey()} names the space, {@code ContentPane.showView} adopts it.
+     * this contract - the placeholder's id IS the arriving view's dockable id, so {@code ContentPane.showView} matches
+     * and adopts it, and nothing else has to know the declaration exists.
      *
      * @return the placeholder ids placed by this pass, in the order they were placed - which is the order their tabs
      * appear in. A caller that re-asks can log what a re-ask added without the platform printing a line per
@@ -229,7 +201,7 @@ public class PersistentLayoutManager {
     public List<String> declarePendingRegions(final Iterable<PendingRegion> pendingRegions) {
         final List<PendingRegion> ordered = new ArrayList<>();
         for (final PendingRegion pendingRegion : pendingRegions) {
-            if (pendingRegion == null || pendingRegion.getPlaceholderKey() == null
+            if (pendingRegion == null || pendingRegion.getPlaceholderId() == null
                     || pendingRegion.getLocation() == null) {
                 continue;
             }
@@ -239,52 +211,50 @@ public class PersistentLayoutManager {
         //equal priority keep the sequence the application declared them in.
         ordered.sort(null);
         final Set<String> openPlaceholders = contentPane.getOpenPlaceholderIds();
-        final Map<String, IWorkingAreaLocation> placeholders = ILockCollectionFactory.getInstance(false)
-                .newLinkedMap();
+        final Map<String, PendingRegion> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
         for (final PendingRegion pendingRegion : ordered) {
             final String placeholderId = pendingRegion.getPlaceholderId();
             if (openPlaceholders.contains(placeholderId)) {
                 continue;
             }
-            placeholders.put(placeholderId, pendingRegion.getLocation());
+            placeholders.put(placeholderId, pendingRegion);
         }
         if (placeholders.isEmpty()) {
             //silent by design: the declaration routes are re-asked on every registration, and a line per re-ask is
             //how a working feature turns into run-log noise. The caller logs the ids it got back.
             return List.of();
         }
-        preparePlaceholders(placeholders);
+        preparePlaceholders(placeholders.values());
         return new ArrayList<>(placeholders.keySet());
     }
 
     /**
-     * The placeholder ids an application's declarations reserve. A restored layout needs them: the file keeps the records
-     * of placeholders a real view already displaced, and no real view can ever answer to a prefixed id. Derived here so
-     * the prefix rule stays in the one place that writes it.
+     * The low-level placer: one placeholder per region, in the given sequence, plus the two licences that make a
+     * placeholder survive until its view arrives. Every declaration route comes through here ({@link
+     * #declarePendingRegions(Iterable)} after it has ordered and de-duplicated, and {@code restoreLayout} after it has
+     * read the file's ids), so the licence to re-apply programmed regions after a displacement lives in one place: an
+     * earlier version granted it in only one route, and the other one silently flattened the frame.
+     * <p>
+     * A declaration may carry a label; a restored layout has none, since the file records ids only.
      */
-    public static Set<String> placeholderIdsOf(final Iterable<PendingRegion> pendingRegions) {
-        final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
-        for (final PendingRegion pendingRegion : pendingRegions) {
-            if (pendingRegion != null && pendingRegion.getPlaceholderKey() != null) {
-                ids.add(pendingRegion.getPlaceholderId());
-            }
-        }
-        return ids;
-    }
-
-    public void preparePlaceholders(final Map<String, IWorkingAreaLocation> pendingViews) {
-        //every caller of THIS method is an application declaring placeholders of its own - the preliminary skeleton and
-        //the trading app's pending-view declaration - while a restored layout builds its placeholders directly in
-        //restoreLayout. So the licence to re-apply programmed regions after a displacement belongs here, not in the
-        //preliminary branch: putting it there left the second route unlicensed.
+    public void preparePlaceholders(final Collection<PendingRegion> pendingViews) {
         contentPane.enterSkeletonMode();
-        for (final Map.Entry<String, IWorkingAreaLocation> entry : pendingViews.entrySet()) {
-            contentPane.showView(new PlaceholderView(entry.getKey()), entry.getValue(), false);
+        for (final PendingRegion pendingView : pendingViews) {
+            contentPane.showView(new PlaceholderView(pendingView.getPlaceholderId(), pendingView.getLabel()),
+                    pendingView.getLocation(), false);
         }
         //a placeholder whose real view has not arrived yet keeps its slot instead of being purged
         contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
-        LOG.info("Prepared a placeholder skeleton for [%s] pending views: [%s].", pendingViews.size(),
-                pendingViews.keySet());
+        LOG.info("Prepared a placeholder skeleton for [%s] pending views: [%s].",
+                Integer.valueOf(pendingViews.size()), idsOf(pendingViews));
+    }
+
+    private static Set<String> idsOf(final Collection<PendingRegion> pendingViews) {
+        final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        for (final PendingRegion pendingView : pendingViews) {
+            ids.add(pendingView.getPlaceholderId());
+        }
+        return ids;
     }
 
     public boolean saveLayout(final File layoutFile) {
@@ -605,20 +575,18 @@ public class PersistentLayoutManager {
         }
     }
 
-    public boolean restoreLayout(final File layoutFile) {
-        return restoreLayout(layoutFile, java.util.Set.of());
-    }
-
     /**
-     * @param declaredPlaceholderIds the ids this application declares as its own first-start placeholders (ids carrying
-     *        {@link PlaceholderView#PLACEHOLDER_PREFIX} are refused whether or not they appear here). They must never be
-     *        restored: a placeholder id is invented, no real view will ever answer to it, and the framework keeps the
-     *        location of one that was displaced (its own javadoc on {@code CControl.removeDockable} says the location
-     *        stays stored while {@code MissingCDockableStrategy.STORE} is in force) - so a saved file carries those
-     *        records and each later start would reopen a tab nothing can fill. Pruning the file instead is not safe:
-     *        the records live in the framework's own {@code <child key=...>}/{@code <entry id=...>} persistence tree.
+     * Puts every dockable the file names in as a placeholder first, so a slot survives the arrival of a view that is not
+     * on screen yet, and then reads the file over it. A view whose id the file recorded ADOPTS its placeholder - the
+     * declaration route and the restore route bind the same way, by id, which is what removed the earlier distinction
+     * between a "real" id and a declared one.
+     * <p>
+     * A record this session will never fill cannot be recognised here: no strategy or connection has registered yet, so
+     * the ids this session will produce do not exist yet. The application's registration pass closes them
+     * ({@code ContentPane.pruneUnclaimedPlaceholders}), and a running session that applies a layout drops whatever the
+     * fill pass did not claim (below) - because an open placeholder blocks every later save.
      */
-    public boolean restoreLayout(final File layoutFile, final Set<String> declaredPlaceholderIds) {
+    public boolean restoreLayout(final File layoutFile) {
         final int stampedVersion = readVersionStamp(layoutFile);
         //a file without a stamp comes from a build before the region model was versioned - its split node ids live in
         //the same integer space the framework now uses for its own generated nodes, so applying it under the current
@@ -629,25 +597,7 @@ public class PersistentLayoutManager {
                     + " Layout to discard the file.", layoutFile.getAbsolutePath(), stampedVersion, LAYOUT_VERSION);
             return false;
         }
-        final Set<String> found = extractPlaceholders(layoutFile);
-        final Set<String> placeholders = ILockCollectionFactory.getInstance(false).newLinkedSet();
-        final Set<String> refused = ILockCollectionFactory.getInstance(false).newLinkedSet();
-        for (final String id : found) {
-            if (declaredPlaceholderIds.contains(id) || id.startsWith(PlaceholderView.PLACEHOLDER_PREFIX)) {
-                //either this session named it, or it carries the placeholder prefix - the trading app declares its
-                //placeholders later than startup, so its ids can never reach this method as a declared set, and the
-                //prefix is the only fact both routes share
-                refused.add(id);
-            } else {
-                placeholders.add(id);
-            }
-        }
-        if (!refused.isEmpty()) {
-            LOG.info("Not restoring [%s] slot(s) whose id this application declares as a first-start placeholder: [%s]"
-                    + " - no real view can ever answer to those ids, and the framework keeps the location of a"
-                    + " placeholder it displaced, so the saved file still carries their records.",
-                    Integer.valueOf(refused.size()), refused);
-        }
+        final Set<String> placeholders = extractPlaceholders(layoutFile);
         if (placeholders.isEmpty()) {
             //nothing named in the file: applying it would only tear the running layout down
             LOG.info("Ignoring layout [%s]: it names no dockable to restore.", layoutFile.getAbsolutePath());

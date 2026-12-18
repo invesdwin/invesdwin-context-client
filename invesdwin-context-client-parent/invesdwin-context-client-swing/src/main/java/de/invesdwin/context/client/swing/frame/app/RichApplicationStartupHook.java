@@ -75,10 +75,6 @@ public class RichApplicationStartupHook implements IStartupHook {
                 if (delegate.isSaveRestorePersistentLayout()) {
                     configurePersistentLayout(application);
                 }
-                //a first start has no saved file to name the regions, so the application declares them instead - this
-                //is the difference between an early frame with a preview and an early frame that is just empty
-                persistentLayoutManager.prepareSkeletonIfAreaIsFree(delegate.getPendingRegions());
-
                 setupFrame(application);
 
                 if (frameVisibilityFor(delegate.isShowMainFrameDuringStartup(),
@@ -147,10 +143,7 @@ public class RichApplicationStartupHook implements IStartupHook {
         //skip the hook too, so that session never saved the arrangement its user had just built
         persistentLayoutManager.installAutoSave(layoutFile);
         if (layoutFile.exists()) {
-            //the application's own placeholder ids travel with the file: a saved layout keeps the records of
-            //placeholders the real views displaced, and those ids can never be answered by a real view
-            persistentLayoutManager.restoreLayout(layoutFile,
-                    PersistentLayoutManager.placeholderIdsOf(delegate.getPendingRegions()));
+            persistentLayoutManager.restoreLayout(layoutFile);
         }
     }
 

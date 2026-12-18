@@ -21,14 +21,6 @@ import de.invesdwin.util.swing.HiDPI;
 @ThreadSafe
 public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
-    /**
-     * The id prefix every placeholder declaration in this stack uses - the application's static
-     * {@code IRichApplication.getPendingRegions()} and the trading app's dynamic pending-view declaration. It is a shared constant
-     * because the read side has to recognise those ids without knowing which route declared them: a saved layout keeps
-     * the records of placeholders the real views displaced, and no real view can ever answer to a prefixed id.
-     */
-    public static final String PLACEHOLDER_PREFIX = "pending:";
-
     private static final String CAPTION_TEXT = "waiting for this view";
     private static final int BORDER_PX = 12;
     private static final int PAD_PX = 14;
@@ -39,24 +31,21 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     private static final float GLYPH_ALPHA = 0.3F;
 
     private final String placeholderId;
+    /**
+     * Presentation only. A placeholder id is a real dockable id, and those are often internal composites
+     * ({@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB}); the label is the word the tab and the
+     * hover text show instead. Null means "fall back to the humanised id" - which is all a restored layout can do,
+     * since the file names ids and carries no friendly word.
+     */
+    private final String label;
 
     public PlaceholderView(final String placeholderId) {
-        this.placeholderId = placeholderId;
+        this(placeholderId, null);
     }
 
-    /**
-     * The one spelling of a placeholder id, and the line between the two names this stack uses.
-     * <p>
-     * The <b>key</b> is what an application declares and what an arriving view announces - a bare name, the view's id
-     * constant or its model's {@code @Title} ({@code PendingRegion.getPlaceholderKey()},
-     * {@code AView.getPlaceholderKey()}). The <b>id</b> is the framework identity, always {@code PLACEHOLDER_PREFIX +
-     * key}, and it is the only form {@code findView}, the visible-view map and {@code layout.xml} ever see. A key is
-     * never a dockable id (a real view's id is a model-derived composite), and an id is never something an application
-     * composes by hand: a literal "pending:" typed in a product is a bridge that breaks silently when the constant
-     * moves - the space is still declared, it simply stops matching.
-     */
-    public static String placeholderId(final String placeholderKey) {
-        return PLACEHOLDER_PREFIX + placeholderKey;
+    public PlaceholderView(final String placeholderId, final String label) {
+        this.placeholderId = placeholderId;
+        this.label = label;
     }
 
     @Override
@@ -184,15 +173,13 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * {@code pending:orderDetails} becomes {@code Order Details}: the prefix is an internal marker; {@code :},
-     * {@code -}, {@code _}, {@code .} and a space are separators; and a camel-case boundary is a word. Public because
-     * that transformation is exactly what a cell has to pin, and the cells live in another package.
+     * {@code orderDetails} becomes {@code Order Details}: {@code :}, {@code -}, {@code _}, {@code .} and a space are
+     * separators, and a camel-case boundary is a word. Only the fallback path uses it - a declaration with a label shows
+     * the label - so it is a legibility net, not an identity rule. Public because that transformation is exactly what a
+     * cell has to pin, and the cells live in another package.
      */
-
     public static String displayName(final String placeholderId) {
-        final String stripped = placeholderId.startsWith(PLACEHOLDER_PREFIX)
-                ? placeholderId.substring(PLACEHOLDER_PREFIX.length())
-                : placeholderId;
+        final String stripped = placeholderId;
         final StringBuilder out = new StringBuilder(stripped.length() + 8);
         for (int i = 0; i < stripped.length(); i++) {
             final char c = stripped.charAt(i);
@@ -216,6 +203,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     private String displayName() {
-        return displayName(placeholderId);
+        return label != null ? label : displayName(placeholderId);
     }
 }

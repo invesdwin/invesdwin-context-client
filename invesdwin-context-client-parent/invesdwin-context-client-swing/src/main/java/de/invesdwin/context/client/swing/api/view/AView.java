@@ -65,28 +65,6 @@ public abstract class AView<M extends AModel, C extends JComponent> extends AMod
         return null;
     }
 
-    /**
-     * The application-level name a space was reserved for this view under. A placeholder is declared as
-     * {@code PlaceholderView.placeholderId(<this key>)}, so a view that announces its key here closes the space reserved
-     * for it and takes that region - instead of arriving as an unrelated dockable and wiping every placeholder in the
-     * region, including the ones waiting for other views.
-     * <p>
-     * It does NOT change this view's dockable id: the arriving view keeps {@link #getId()}, because the id is what the
-     * saved layout records and a placeholder id would be refused as a ghost on the next start.
-     * <p>
-     * The default is {@link #getId()}: a view whose id already equals the reserved name needs nothing new, and a view
-     * that carries no such name keeps today's behaviour rather than silently matching something never declared.
-     * Implementations return the name as the declaring application spells it - the model's {@code @Title}, the view's
-     * own id constant - never a derived composite.
-     * <p>
-     * Key, not id: the prefixed form is {@code PlaceholderView.placeholderId(key)} and is what the frame and the layout
-     * file address. This method returns the bare name, and this view's own {@code getId()} stays a different thing.
-     */
-    @Hidden(skip = true)
-    public String getPlaceholderKey() {
-        return getId();
-    }
-
     @Hidden(skip = true)
     public String getDockableUniqueId() {
         synchronized (dockableLock) {
