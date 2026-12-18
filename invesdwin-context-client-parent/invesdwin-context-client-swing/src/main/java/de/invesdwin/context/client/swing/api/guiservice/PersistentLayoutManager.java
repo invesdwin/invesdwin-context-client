@@ -19,6 +19,7 @@ import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.swing.JMenu;
@@ -119,6 +120,18 @@ public class PersistentLayoutManager {
      * The framework path a single dockable's placeholder element carries (CPlaceholderStrategy writes
      * dock.single.&lt;encoded id&gt;).
      */
+    /**
+     * The retired spelling this library's own placeholder naming used before the id re-cut: {@code pending:<name>}
+     * ids written by the old declared-key design. No build since can PRODUCE such an id - a dockable id begins with a
+     * Java simple name (no colon) or the composite built from one, so a colon can only appear after a " - " segment -
+     * and therefore no slot named in this spelling can ever be claimed. Their records are forgotten at read time
+     * (a one-time migration of our own retired naming), instead of being kept for a claimant that cannot exist: the
+     * live witness measured them cycling through every save (5 names survived all 10 saves of a session).
+     * Everything NOT in this spelling is kept untouched: an id no current plan names is indistinguishable from a view
+     * that is merely late, and its retention is exactly what gives the late view its place back.
+     */
+    private static final String RETIRED_PLACEHOLDER_PREFIX = "pending:";
+
     private static final String SINGLE_PLACEHOLDER_PREFIX = "dock.single.";
     private static final String PLACEHOLDER_ELEMENT_NAME = "placeholder";
 
@@ -701,6 +714,27 @@ public class PersistentLayoutManager {
             return false;
         }
 
+        //one-time migration of this library's own retired spelling - see RETIRED_PLACEHOLDER_PREFIX for why these
+        //ids are provably unclaimable. The document handed to the framework has their records removed, so the
+        //framework cannot re-emit them on later saves; the store file itself converges on the next normal save.
+        final Set<String> retired = ILockCollectionFactory.getInstance(true).newLinkedSet();
+        for (final String placeholder : placeholders) {
+            if (placeholder.startsWith(RETIRED_PLACEHOLDER_PREFIX)) {
+                retired.add(placeholder);
+            }
+        }
+        File migratedFile = null;
+        if (!retired.isEmpty()) {
+            placeholders.removeAll(retired);
+            if (placeholders.isEmpty()) {
+                LOG.info("Ignoring layout [%s]: after forgetting [%s] record(s) in the retired placeholder spelling, it"
+                        + " names no dockable this build could ever bind.", layoutFile.getAbsolutePath(),
+                        Integer.valueOf(retired.size()));
+                return false;
+            }
+            migratedFile = stripRetiredRecords(layoutFile, retired);
+        }
+
         //whether this is a start that has not seen its views yet, or a running session putting a saved arrangement
         //back over the one on screen. The two need different treatment of a slot the file names but nothing fills.
         final boolean runningSession = contentPane.hasOpenViews();
@@ -717,10 +751,12 @@ public class PersistentLayoutManager {
         contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
 
         try {
-            contentPaneView.getControl().readXML(layoutFile);
+            contentPaneView.getControl().readXML(migratedFile != null ? migratedFile : layoutFile);
             LOG.info("Layout restored from [%s]: [%s] slot(s) named by the file, each put in as a placeholder first - a"
                     + " view that is already open keeps its place, and while a placeholder stays open this session's"
-                    + " arrangement is not saved.", layoutFile.getAbsolutePath(), placeholders.size());
+                    + " arrangement is not saved. Forgotten as unclaimable: [%s] record(s) in the retired placeholder"
+                    + " spelling.", layoutFile.getAbsolutePath(), Integer.valueOf(placeholders.size()),
+                    Integer.valueOf(retired.size()));
             notifyLayoutApplied();
             if (runningSession) {
                 //The fill pass has had its chance: a placeholder still open at this point stands for a view this session
@@ -739,6 +775,10 @@ public class PersistentLayoutManager {
             //with no hint how it got that way
             Err.process(e);
             return false;
+        } finally {
+            if (migratedFile != null) {
+                Files.deleteQuietly(migratedFile);
+            }
         }
     }
 
@@ -1093,6 +1133,71 @@ public class PersistentLayoutManager {
         //We never replace the ContentPaneView
         result.remove(ContentPaneView.class.getSimpleName());
         return result;
+    }
+
+    /**
+     * Rewrites {@code layoutFile} without every element that names one of {@code retired}: the
+     * {@code <placeholder>} record AND the station/memory {@code <child key="single …">} (or {@code <entry id=…>})
+     * node that re-anchors it - removing only the record would leave the tree node to be re-registered under the
+     * {@code STORE} strategy and re-emitted on the next save. Answers the migrated temp file, or null when nothing
+     * matched or the rewrite failed: a failed migration must never break a restore, it only forfeits it.
+     */
+    static File stripRetiredRecords(final File layoutFile, final Set<String> retired) {
+        try {
+            final DocumentBuilderFactory dbFactory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder dBuilder = dbFactory.newDocumentBuilder();
+            final Document doc = dBuilder.parse(layoutFile);
+            doc.getDocumentElement().normalize();
+
+            final NodeList all = doc.getElementsByTagName("*");
+            final List<Node> doomed = new ArrayList<>();
+            for (int i = 0; i < all.getLength(); i++) {
+                final Node item = all.item(i);
+                boolean remove = false;
+                for (final String attribute : new String[] {"key", "id"}) {
+                    if (item instanceof Element && ((Element) item).hasAttribute(attribute)) {
+                        //attribute values carry the RAW id (spaces and colons unencoded, unlike the element text)
+                        final String value = ((Element) item).getAttribute(attribute);
+                        if (value.startsWith("single " + RETIRED_PLACEHOLDER_PREFIX)) {
+                            remove = true;
+                        }
+                    }
+                }
+                if (!remove && PLACEHOLDER_ELEMENT_NAME.equals(item.getNodeName())) {
+                    final Node firstChild = item.getFirstChild();
+                    if (firstChild != null) {
+                        String nodeValue = firstChild.getNodeValue();
+                        if (nodeValue.startsWith(SINGLE_PLACEHOLDER_PREFIX)) {
+                            nodeValue = nodeValue.substring(SINGLE_PLACEHOLDER_PREFIX.length());
+                            if (Path.decodeSegment(nodeValue).startsWith(RETIRED_PLACEHOLDER_PREFIX)) {
+                                remove = true;
+                            }
+                        }
+                    }
+                }
+                if (remove) {
+                    doomed.add(item);
+                }
+            }
+            if (doomed.isEmpty()) {
+                return null;
+            }
+            for (final Node node : doomed) {
+                final Node parent = node.getParentNode();
+                if (parent != null) {
+                    parent.removeChild(node);
+                }
+            }
+            final File migrated = File.createTempFile("layout-retired-migration", ".xml");
+            final Transformer transformer = TransformerFactory.newInstance().newTransformer();
+            transformer.setOutputProperty("encoding", "UTF-8");
+            transformer.transform(new DOMSource(doc), new StreamResult(migrated));
+            return migrated;
+        } catch (final Exception e) {
+            LOG.warn("Migration of the retired placeholder spelling in [%s] failed ([%s]) - restoring the original"
+                    + " document; the ghosts stay until a later attempt.", layoutFile.getAbsolutePath(), e);
+            return null;
+        }
     }
 
 }

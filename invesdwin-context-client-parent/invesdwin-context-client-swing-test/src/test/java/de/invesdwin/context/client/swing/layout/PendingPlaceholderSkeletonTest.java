@@ -1415,4 +1415,50 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                 .as("no placeholder left in that region").isFalse();
     }
 
+
+    /**
+     * The retired-spelling migration, end to end. {@code pending:…} ids were written by this library's old placeholder
+     * naming; no build since can produce one (an id starts at a Java simple name, and a colon only ever appears mid-
+     * composite after " - "), so no such slot can ever be claimed - yet the live witness measured those records
+     * cycling through EVERY save of a session. {@code restoreLayout} now forgets them: neither pre-creating the slot
+     * nor handing the record to the framework, so the next ordinary save stops re-emitting it. The keeper id proves
+     * the scoping: a real composite with a MID-id colon keeps its record untouched.
+     */
+    @Test
+    public void aRetiredSpellingGhostIsForgottenAndNeverComesBack() throws Exception {
+        startFromAnEmptyStation();
+        showAppViews();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("pending:ghost", WorkingAreaLocation.North),
+                        new PendingRegion("pending:Trade Alerts", WorkingAreaLocation.South),
+                        new PendingRegion("PositionManagerView - Position Manager - INV_X:IB",
+                                WorkingAreaLocation.East))));
+        final File seeded = File.createTempFile("client-swing-retired-seed", ".xml");
+        Assertions.assertThat(Boolean.valueOf(seeded.delete())).isTrue();
+        final File again = File.createTempFile("client-swing-retired-after", ".xml");
+        Assertions.assertThat(Boolean.valueOf(again.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(seeded));
+            final String seedXml = Files.readFileToString(seeded);
+            Assertions.assertThat(seedXml).as("the seeded file carries the ghosts as records AND station children")
+                    .contains("single pending:ghost", "dock.single.pending\\:ghost");
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(seeded));
+            Assertions.assertThat(layoutManager().getRestoredPlaceholderIds())
+                    .as("the ghosts are not in this session's book - they were never pre-created")
+                    .doesNotContain("pending:ghost", "pending:Trade Alerts")
+                    .contains("PositionManagerView - Position Manager - INV_X:IB");
+
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(again));
+            final String outXml = Files.readFileToString(again);
+            Assertions.assertThat(outXml).as("the next save no longer carries the retired spelling at all")
+                    .doesNotContain("pending:ghost", "pending\\:ghost", "single pending:");
+            Assertions.assertThat(outXml).as("the mid-composite colon id survives untouched - scoping proven")
+                    .contains("PositionManagerView - Position Manager - INV_X:IB");
+        } finally {
+            Files.deleteQuietly(seeded);
+            Files.deleteQuietly(again);
+        }
+    }
 }
