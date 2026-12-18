@@ -741,36 +741,41 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     @Test
     public void pruneNeverClosesASlotItDidNotDeclare() throws Exception {
         startFromAnEmptyStation();
-        //the restore route's placeholders: real ids from a file, for views this session has not registered yet
+        //three spaces, three provenances: one the walk declared and still plans, one it declared and no longer
+        //plans, and one the FILE alone made - for a view this session has not registered yet, which from where the
+        //prune sits looks exactly like a ghost
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(
-                List.of(new PendingRegion("chart", WorkingAreaLocation.Center),
-                        new PendingRegion("orderDetails", WorkingAreaLocation.East))));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("two slots reserved by the file")
-                .containsOnly("chart", "orderDetails");
+                List.of(new PendingRegion("plannedAndDeclared", WorkingAreaLocation.Center),
+                        new PendingRegion("declaredButStale", WorkingAreaLocation.East),
+                        new PendingRegion("fromTheFileOnly", WorkingAreaLocation.South))));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("three slots reserved")
+                .containsOnly("plannedAndDeclared", "declaredButStale", "fromTheFileOnly");
 
         final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
-        planned.add("chart");
-        planned.add("orderDetails");
+        planned.add("plannedAndDeclared");
         final java.util.Set<String> walkDeclarations = ILockCollectionFactory.getInstance(false).newLinkedSet();
-        Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+        walkDeclarations.add("plannedAndDeclared");
+        walkDeclarations.add("declaredButStale");
+        final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
                 () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, walkDeclarations)));
-        Assertions.assertThat(dropped).as("the walk declared nothing, so it may not close the file's slots").isZero();
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both slots still reserved")
-                .containsOnly("chart", "orderDetails");
+        Assertions.assertThat(dropped)
+                .as("exactly one goes: the walk's own unplanned preview. The count is the whole point - a filter" +
+                        " that ignores provenance would take two")
+                .isEqualTo(Integer.valueOf(1));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("the planned slot stays because it is planned, and the file's slot stays because the walk never"
+                        + " made it")
+                .containsOnly("plannedAndDeclared", "fromTheFileOnly");
+        Assertions.assertThat(view("declaredButStale")).as("the stale preview is closed, not hidden").isNull();
 
-        walkDeclarations.add("chart");
-        dropped = EventDispatchThreadUtil.invokeAndWait(
-                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, walkDeclarations)));
-        Assertions.assertThat(dropped).as("a pass that still plans everything it declared drops nothing").isZero();
-
-        dropped = EventDispatchThreadUtil.invokeAndWait(
+        Integer refused = EventDispatchThreadUtil.invokeAndWait(
                 () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(null, walkDeclarations)));
-        Assertions.assertThat(dropped).as("no plan named is not the same as an empty plan").isZero();
-        dropped = EventDispatchThreadUtil.invokeAndWait(
+        Assertions.assertThat(refused).as("no plan named is not the same as an empty plan").isZero();
+        refused = EventDispatchThreadUtil.invokeAndWait(
                 () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, null)));
-        Assertions.assertThat(dropped).as("no provenance named is not the same as nothing declared").isZero();
+        Assertions.assertThat(refused).as("no provenance named is not the same as nothing declared").isZero();
         Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the frame survives every refusal")
-                .containsOnly("chart", "orderDetails");
+                .containsOnly("plannedAndDeclared", "fromTheFileOnly");
 
         final Integer cleared = EventDispatchThreadUtil.invokeAndWait(
                 () -> Integer.valueOf(contentPane.removeOpenPlaceholders()));
