@@ -19,7 +19,7 @@ import de.invesdwin.util.lang.Files;
  * One file per name rather than the framework's own multi-layout block inside a single file
  * ({@code CControl.save(name)/load(name)/delete(name)/layouts()}, which {@code DockFrontend} serialises as
  * {@code <settings><setting name=...>} before {@code <current>}): every guard this lane added is per-File - the version
- * stamp is appended to the document root, the stand-in refusal reads the placeholder elements of the file, and the
+ * stamp is appended to the document root, the placeholder refusal reads the placeholder elements of the file, and the
  * teardown publish stages beside the target. Those three would each have to learn to address one named block inside a
  * shared document, which costs more than a flat directory of files that also deletes and backs up with the tools the
  * rest of the house already uses.
