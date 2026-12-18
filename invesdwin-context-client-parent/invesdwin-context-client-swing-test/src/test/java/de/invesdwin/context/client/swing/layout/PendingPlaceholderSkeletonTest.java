@@ -1002,8 +1002,8 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         final java.util.Set<String> before = layoutManager().getDeclaredPlaceholderIds();
         Assertions.assertThat(Boolean.valueOf(!before.contains(byListener) && !before.contains(byWalk)))
                 .as("these two ids are this cell's own").isTrue();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(
-                List.of(new PendingRegion(byListener, WorkingAreaLocation.South))));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion(byListener, "Position Manager", WorkingAreaLocation.South, 1000))));
         Assertions.assertThat(layoutManager().getDeclaredPlaceholderIds())
                 .as("the low-level placer registers what it placed, whoever called it")
                 .contains(byListener);
@@ -1025,6 +1025,100 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(contentPane.getOpenPlaceholderIds())
                 .as("nothing this cell declared is left standing")
                 .doesNotContain(byListener, byWalk);
+    }
+
+    /**
+     * A restored slot arrives labelled with its own composite key, because the file records ids. The declaration that
+     * knows the friendly word has to be able to fix that WITHOUT re-placing the space (which would stack a second
+     * placeholder), so a re-ask restates the standing one. Pinned here because the symptom is user-visible and the
+     * filter that protects against stacking is exactly what would otherwise hide the label.
+     */
+    @Test
+    public void aReAskGivesARestoredSlotItsFriendlyLabel() throws Exception {
+        //A composite id, because displayName() humanises a simple one into exactly the label a declaration would carry -
+        //with "positionManager" the before/after halves of this cell would be the same string.
+        final String composite = "PositionManagerView - Position Manager - INV_X - B[1_0]";
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion(composite, null, WorkingAreaLocation.South, 2000))));
+        //close it as a re-plan would: this is how a placeholder reaches a layout file as a record rather than as a
+        //live child, which is the state a later start restores without any friendly word to show
+        final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        final java.util.Set<String> owned = layoutManager().getDeclaredPlaceholderIds();
+        final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, owned)));
+        Assertions.assertThat(dropped).as("the preview is the session's own, so the re-plan closes it")
+                .isEqualTo(Integer.valueOf(1));
+        final File layoutFile = File.createTempFile("client-swing-relabel", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final AView<?, ?> slot = view(composite);
+            Assertions.assertThat(Boolean.valueOf(slot instanceof PlaceholderView))
+                    .as("the record came back as a slot waiting for its id").isTrue();
+            final ContentPaneDockable slotDockable = (ContentPaneDockable) slot.getDockable();
+            Assertions.assertThat(slotDockable.getTitleText())
+                    .as("a restored slot carries a rendering of its id, because the file knows nothing else")
+                    .isNotEqualTo("Position Manager");
+            final int before = contentPane.getOpenPlaceholderIds().size();
+
+            //the next declaration pass: it knows the word the arriving tab will carry
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                    List.of(new PendingRegion(composite, "Position Manager", WorkingAreaLocation.South, 2000))));
+            Assertions.assertThat(Integer.valueOf(contentPane.getOpenPlaceholderIds().size()))
+                    .as("and it did not stack a second placeholder on the standing space")
+                    .isEqualTo(Integer.valueOf(before));
+            Assertions.assertThat(((PlaceholderView) view(composite)).getTitle())
+                    .as("the standing space took the label the declaration knows").isEqualTo("Position Manager");
+            Assertions.assertThat(slotDockable.getTitleText()).as("and so did its tab")
+                    .isEqualTo("Position Manager");
+        } finally {
+            Files.deleteQuietly(layoutFile);
+        }
+    }
+    /**
+     * The licence bound that the adoption path must not break: a batch of previews that all drain by ADOPTION leaves no
+     * licence behind, so a later arrival by the fallback route cannot re-deploy the station and flatten the dividers
+     * the user moved.
+     */
+    @Test
+    public void aBatchThatDrainsByAdoptionLeavesNoRegionRepairLicence() throws Exception {
+        startFromAnEmptyStation();
+        final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("chart", WorkingAreaLocation.Center, 1000),
+                        new PendingRegion("positionManager", "Position Manager", WorkingAreaLocation.South, 2000))));
+        Assertions.assertThat(placed).as("both spaces previewed").containsExactly("chart", "positionManager");
+        Assertions.assertThat(Boolean.valueOf(contentPane.isSkeletonMode()))
+                .as("the batch armed the licence, as designed").isTrue();
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+        contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both reservations adopted").isEmpty();
+        Assertions.assertThat(Boolean.valueOf(contentPane.isSkeletonMode()))
+                .as("adoption withdraws the licence - a later fallback arrival must not re-deploy the station")
+                .isFalse();
+    }
+
+    /**
+     * The prune may not close a space the session is in the middle of filling. A caller that cannot name the id as
+     * planned has to be able to say so - which is why the planned set, not the declared set, is the exemption.
+     */
+    @Test
+    public void aPlannedReservationSurvivesAReclaimingPass() throws Exception {
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("arrivingShortly", WorkingAreaLocation.South))));
+        final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        planned.add("arrivingShortly");
+        final java.util.Set<String> owned = layoutManager().getDeclaredPlaceholderIds();
+        Assertions.assertThat(owned).as("the declaration registered its own id").contains("arrivingShortly");
+        final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, owned)));
+        Assertions.assertThat(dropped).as("planned, so it stays - this is the in-flight arrival's window")
+                .isEqualTo(Integer.valueOf(0));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("still reserved").containsExactly(
+                "arrivingShortly");
     }
 
     /**

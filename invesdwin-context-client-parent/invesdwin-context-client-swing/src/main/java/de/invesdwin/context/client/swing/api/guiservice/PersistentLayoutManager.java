@@ -130,13 +130,17 @@ public class PersistentLayoutManager {
      * records on screen forever; and the save guard treats these as the arrangement rather than as a half-built frame,
      * until a declaration takes the id over ({@code preparePlaceholders}).
      * <p>
-     * Closing a restored slot costs no geometry, measured rather than assumed: {@code MissingCDockableStrategy.STORE}
-     * keeps the location for the id, so a dockable arriving later takes the recorded place back (the cell
-     * {@code aPrunedRestoredSlotGivesItsRecordedPlaceBackWhenTheViewArrives} compares it against the programmed
-     * placement, not against itself). That is the same mechanism that made a displaced placeholder's record reappear in
-     * every later file - here it is used instead of merely survived.
+     * Closing a restored slot costs no geometry, and the cause is THIS class rather than the framework's strategy:
+     * the save writes a {@code <placeholder>} record for the id, and {@code restoreLayout} puts every name the file
+     * carries back in as a slot before reading the file over it, so a dockable arriving later takes the recorded place
+     * (the cell {@code aPrunedRestoredSlotGivesItsRecordedPlaceBackWhenTheViewArrives} compares it against the
+     * programmed placement, not against itself). Attribution matters and was corrected the hard way: an earlier version
+     * of this comment credited {@code MissingCDockableStrategy.STORE}, and the mutation arm that flips BOTH of this
+     * class's {@code setMissingStrategy(STORE)} sites reddens no cell at all (measured 15:39 today) - the strategy is
+     * not what carries the slot back, the file's placeholder records plus the restore loop are. The arm now targets that
+     * loop ({@code no-slot-recreate}), which reddens three cells.
      */
-    private volatile Set<String> restoredPlaceholderIds = ILockCollectionFactory.getInstance(false).newLinkedSet();
+    private volatile Set<String> restoredPlaceholderIds = ILockCollectionFactory.getInstance(true).newLinkedSet();
 
     /**
      * Every id any DECLARATION route placed in this session ({@code preparePlaceholders} is the single placer), so an
@@ -145,7 +149,7 @@ public class PersistentLayoutManager {
      * be closed by a pass that has a plan, and a restored id stops being "the file's" the moment a declaration takes it
      * over.
      */
-    private volatile Set<String> declaredPlaceholderIds = ILockCollectionFactory.getInstance(false).newLinkedSet();
+    private volatile Set<String> declaredPlaceholderIds = ILockCollectionFactory.getInstance(true).newLinkedSet();
     @Inject
     private ContentPane contentPane;
     @Inject
@@ -231,11 +235,25 @@ public class PersistentLayoutManager {
         //null comparator = natural order (PendingRegion.compareTo), and the list sort is stable: two regions of
         //equal priority keep the sequence the application declared them in.
         ordered.sort(null);
+        //A declaration claims the space it names, whoever put it there. Both books move here, because this is the one
+        //route every production declaration goes through - the walk's registration pass and a listener reserving its
+        //own space at the moment it opens. Here rather than in preparePlaceholders: that placer is reached only for ids
+        //NOT already open (the loop below filters those), so a transfer written there can never fire for a slot the
+        //restore pre-created, and the guard's exemption for it stays permanent (the provenance lens measured exactly
+        //that: a preview the session planned and never filled still saved, and re-emitted its ghost every time).
+        for (final PendingRegion pendingRegion : ordered) {
+            restoredPlaceholderIds.remove(pendingRegion.getPlaceholderId());
+            declaredPlaceholderIds.add(pendingRegion.getPlaceholderId());
+        }
         final Set<String> openPlaceholders = contentPane.getOpenPlaceholderIds();
-        final Map<String, PendingRegion> placeholders = ILockCollectionFactory.getInstance(false).newLinkedMap();
+        final Map<String, PendingRegion> placeholders = ILockCollectionFactory.getInstance(true).newLinkedMap();
         for (final PendingRegion pendingRegion : ordered) {
             final String placeholderId = pendingRegion.getPlaceholderId();
             if (openPlaceholders.contains(placeholderId)) {
+                //The file records ids, never friendly words, so a restored slot arrives labelled with its own composite
+                //key. A declaration that knows the word the arriving tab will carry hands it to the space now, instead
+                //of leaving an internal id in front of the user until the view shows up.
+                contentPane.restatePlaceholderLabel(placeholderId, pendingRegion.getLabel());
                 continue;
             }
             placeholders.put(placeholderId, pendingRegion);
@@ -263,24 +281,39 @@ public class PersistentLayoutManager {
      * A declaration may carry a label; a restored layout has none, since the file records ids only.
      */
     public void preparePlaceholders(final Collection<PendingRegion> pendingViews) {
-        contentPane.enterSkeletonMode();
-        //A placeholder placed by a DECLARATION belongs to this session's plan, even where an earlier restore had
-        //pre-created the same id: the save guard's exemption for the file's own slots is a loan, not a permanent
-        //character of the id. Measured rather than argued - without this transfer, one restore early in a session
-        //excused every later preview sharing an id with it, and five guard cells went red the moment the guard started
-        //subtracting the restore's ids at all (14:00 today).
-        for (final PendingRegion claimed : pendingViews) {
-            restoredPlaceholderIds.remove(claimed.getPlaceholderId());
+        //One hop for the whole batch. Every touch inside belongs on the EDT - the licence flag, each placeholder
+        //placement and the framework's missing-dockable strategy - and this route is now reachable from a strategy
+        //listener thread holding its own monitor, where N separate INVOKE_AND_WAIT round trips would lengthen the
+        //window in which that thread is parked on the EDT (the freeze shape this class names in its own comments).
+        //setMissingStrategy in particular was a cross-thread write to framework state the EDT reads on restore.
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> placePlaceholdersOnEdt(pendingViews));
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warn("Not placing the placeholder batch of [%s] pending views: the hop to the EDT was interrupted"
+                    + " ([%s]).", Integer.valueOf(pendingViews.size()), e);
+            return;
         }
-        declaredPlaceholderIds.addAll(idsOf(pendingViews));
+        LOG.info("Prepared a placeholder skeleton for [%s] pending views: [%s].",
+                Integer.valueOf(pendingViews.size()), idsOf(pendingViews));
+    }
+
+    private void placePlaceholdersOnEdt(final Collection<PendingRegion> pendingViews) {
+        //Both routes keep the books: declarePendingRegions claims every id a plan names (including one already
+        //standing in, which it filters out before the placer is reached), and the placer claims what it actually
+        //places - so no route can put a placeholder on screen without the session owning it afterwards. A restored
+        //layout never comes through here, which is the point: its slots stay the file's until a plan claims them.
+        for (final PendingRegion pendingRegion : pendingViews) {
+            restoredPlaceholderIds.remove(pendingRegion.getPlaceholderId());
+            declaredPlaceholderIds.add(pendingRegion.getPlaceholderId());
+        }
+        contentPane.enterSkeletonMode();
         for (final PendingRegion pendingView : pendingViews) {
             contentPane.showView(new PlaceholderView(pendingView.getPlaceholderId(), pendingView.getLabel()),
                     pendingView.getLocation(), false);
         }
         //a placeholder whose real view has not arrived yet keeps its slot instead of being purged
         contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
-        LOG.info("Prepared a placeholder skeleton for [%s] pending views: [%s].",
-                Integer.valueOf(pendingViews.size()), idsOf(pendingViews));
     }
 
     /**
@@ -326,7 +359,8 @@ public class PersistentLayoutManager {
         //file unable to save ever again (witnessed live today at 13:00: [51] restored slots, every later autosave
         //refused, the file frozen at 174,180 bytes because no write happened at all). A preview whose id the file
         //never named is the arrangement this session is building, and that one still blocks.
-        pending.removeAll(restoredPlaceholderIds);
+        //through the snapshot getter: the live set is written by declaration passes on other threads
+        pending.removeAll(getRestoredPlaceholderIds());
         if (!pending.isEmpty()) {
             //the arrangement is saved when the frame is hidden, which on an early-UI start can happen while the
             //placeholders are still open; persisting that skeleton would replace the user's layout with placeholders
@@ -646,7 +680,7 @@ public class PersistentLayoutManager {
      * A record this session will never fill cannot be recognised here: no strategy or connection has registered yet, so
      * the ids this session will produce do not exist yet. The application's registration pass closes them
      * ({@code ContentPane.pruneUnclaimedPlaceholders}), and a running session that applies a layout drops whatever the
-     * fill pass did not claim (below) - because an open placeholder blocks every later save.
+     * fill pass did not claim (below) - because an open placeholder THIS SESSION declared blocks every later save.
      */
     public boolean restoreLayout(final File layoutFile) {
         final int stampedVersion = readVersionStamp(layoutFile);
@@ -788,7 +822,8 @@ public class PersistentLayoutManager {
         final Set<String> pending = contentPane.getOpenPlaceholderIds();
         //same split as saveLayout: a named layout of a restored frame is a legitimate thing to capture, and the file's
         //own slots are not a half-built arrangement.
-        pending.removeAll(restoredPlaceholderIds);
+        //through the snapshot getter: the live set is written by declaration passes on other threads
+        pending.removeAll(getRestoredPlaceholderIds());
         if (!pending.isEmpty()) {
             LOG.info("Not saving the layout as [%s]: [%s] views are still pending - [%s].",
                     NamedLayouts.toName(target), Integer.valueOf(pending.size()), pending);

@@ -208,9 +208,9 @@ public class ContentPane {
         return dropped;
     }
 
-/**
-     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
-     */
+/**
+     * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
+     */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public boolean hasOpenViews() {
         return !id_visibleView.isEmpty();
@@ -231,6 +231,31 @@ public class ContentPane {
             }
         }
         return ids;
+    }
+
+    /**
+     * Hand a space that already stands in the label the session now knows, and re-stamp its tab with it. A layout file
+     * records ids and no friendly word, so every restored placeholder starts out reading as its own composite key; the
+     * declaration that does know the word must not have to choose between skipping the space (it is already open) and
+     * leaving that key on screen.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void restatePlaceholderLabel(final String placeholderId, final String label) {
+        if (placeholderId == null || label == null) {
+            return;
+        }
+        final AView<?, ?> view = findView(placeholderId);
+        if (!(view instanceof PlaceholderView)) {
+            return;
+        }
+        final PlaceholderView placeholder = (PlaceholderView) view;
+        if (!placeholder.restateLabel(label)) {
+            return;
+        }
+        final IDockable dockable = placeholder.getDockable();
+        if (dockable instanceof ContentPaneDockable) {
+            ((ContentPaneDockable) dockable).restampChromeFrom(placeholder);
+        }
     }
 
     /**
@@ -260,6 +285,26 @@ public class ContentPane {
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public boolean isSkeletonMode() {
         return skeletonMode;
+    }
+
+    /**
+     * The region-repair licence exists so that a batch of previews can give way to the real arrangement when the last
+     * of them drains. Its only withdrawal site was the displacement arm - the route this design now routes arrivals
+     * away from, because an arrival that matches its own id never displaces anything. Without a withdrawal on the
+     * adoption path the licence stays armed for the rest of the session, and the first later fallback arrival drains
+     * the batch and re-deploys the whole station: dividers the user moved, gone. Measured as reachable by the review
+     * panel's lock-order lens; pinned by the cell that opens a previewed space and then a non-previewed one.
+     */
+    private void withdrawSkeletonLicenceIfBatchDrained() {
+        if (!skeletonMode) {
+            return;
+        }
+        if (!getOpenPlaceholderIds().isEmpty()) {
+            return;
+        }
+        skeletonMode = false;
+        LOG.info("Withdrawing the region-repair licence: the placeholder batch drained by adoption with nothing"
+                + " displaced, so no re-apply is owed.");
     }
 
     /**
@@ -522,10 +567,14 @@ public class ContentPane {
                         //reservation the frame has already honoured, and nothing else in the session takes it back.
                         ((ContentPaneDockable) dockable).restampChromeFrom(view);
                     }
-                    //the marker the live witness needs: adoption and displacement look identical from the frame, and
-                    //only one of them keeps the neighbours' reserved spaces.
-                    LOG.info("Adopting the space reserved for [%s]: the arriving view keeps its split node, leaf and"
-                            + " tab position.", view.getId());
+                    if (existingView instanceof PlaceholderView) {
+                        //scoped to a real reservation, so this line is an adoption census for a live run - the arm can
+                        //also be taken by a replacement between two live views, which says nothing about reserved
+                        //spaces and must not read as one.
+                        LOG.info("Adopting the space reserved for [%s]: the arriving view keeps its split node, leaf"
+                                + " and tab position.", view.getId());
+                        withdrawSkeletonLicenceIfBatchDrained();
+                    }
                     dockable.requestFocus();
                     returnView = view;
                 } else {

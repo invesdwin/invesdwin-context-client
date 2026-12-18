@@ -37,7 +37,13 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
      * hover text show instead. Null means "fall back to the humanised id" - which is all a restored layout can do,
      * since the file names ids and carries no friendly word.
      */
-    private final String label;
+    private volatile String label;
+    /**
+     * The two surfaces the label is drawn on, kept so a later declaration can restate them. Null until the space's
+     * component is built - {@code restateLabel} tolerates that, and the tab is re-stamped by the caller either way.
+     */
+    private volatile JLabel nameLabel;
+    private volatile JPanel spacePanel;
 
     public PlaceholderView(final String placeholderId) {
         this(placeholderId, null);
@@ -51,6 +57,25 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     @Override
     public String getId() {
         return placeholderId;
+    }
+
+    /**
+     * Give the space the friendly word a declaration knows and the layout file did not. False when nothing changed, so
+     * the caller can skip re-stamping the tab.
+     */
+    public boolean restateLabel(final String newLabel) {
+        if (newLabel == null || newLabel.equals(label)) {
+            return false;
+        }
+        label = newLabel;
+        if (nameLabel != null) {
+            nameLabel.setText(displayName());
+        }
+        if (spacePanel != null) {
+            //the same sentence the tab tooltip carries, recomputed from the new label
+            Components.setToolTipText(spacePanel, description(), false);
+        }
+        return true;
     }
 
     /**
@@ -87,6 +112,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     @Override
     protected JPanel initComponent() {
         final JPanel panel = new JPanel();
+        spacePanel = panel;
         //GridBagLayout with no weights: the grid itself is what gets centred, so the two labels stay adjacent and
         //land in the middle of the reserved space - a stacking layout puts them under the tab strip, and a centred
         //single-slot layout pulls them apart. No filler component, which the binding walker cannot handle.
@@ -98,6 +124,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 BorderFactory.createEmptyBorder(BORDER_PX, PAD_PX, BORDER_PX, PAD_PX)));
 
         final JLabel title = new JLabel(displayName());
+        nameLabel = title;
         title.setFocusable(false);
         title.setHorizontalAlignment(SwingConstants.CENTER);
         title.setForeground(UIManager.getColor("Label.foreground"));
