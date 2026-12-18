@@ -120,6 +120,19 @@ public class PersistentLayoutManager {
      * dock.single.&lt;encoded id&gt;).
      */
     private static final String SINGLE_PLACEHOLDER_PREFIX = "dock.single.";
+
+    /**
+     * The placeholder ids the last {@code restoreLayout} pre-created, so the application's declaration walk can close the
+     * ones this session will not fill. A walk owns its own previews and would otherwise leave a stale file's records on
+     * screen forever - and one open placeholder makes every later save refuse.
+     * <p>
+     * Closing a restored slot costs no geometry, measured rather than assumed: {@code MissingCDockableStrategy.STORE}
+     * keeps the location for the id, so a dockable arriving later takes the recorded place back (the cell
+     * {@code aPrunedRestoredSlotGivesItsRecordedPlaceBackWhenTheViewArrives} compares it against the programmed
+     * placement, not against itself). That is the same mechanism that made a displaced placeholder's record reappear in
+     * every later file - here it is used instead of merely survived.
+     */
+    private volatile Set<String> restoredPlaceholderIds = ILockCollectionFactory.getInstance(false).newLinkedSet();
     private static final String PLACEHOLDER_ELEMENT_NAME = "placeholder";
 
     private static final Log LOG = new Log(PersistentLayoutManager.class);
@@ -250,6 +263,16 @@ public class PersistentLayoutManager {
         contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
         LOG.info("Prepared a placeholder skeleton for [%s] pending views: [%s].",
                 Integer.valueOf(pendingViews.size()), idsOf(pendingViews));
+    }
+
+    /**
+     * A snapshot of the ids the last {@code restoreLayout} pre-created; empty before any restore. Handed out as a copy
+     * because the caller unions it with its own declarations to form a prune set.
+     */
+    public Set<String> getRestoredPlaceholderIds() {
+        final Set<String> copy = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        copy.addAll(restoredPlaceholderIds);
+        return copy;
     }
 
     private static Set<String> idsOf(final Collection<PendingRegion> pendingViews) {
@@ -614,6 +637,9 @@ public class PersistentLayoutManager {
             final PlaceholderView placeholderView = new PlaceholderView(placeholder);
             contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
         }
+        //the provenance the prune needs: these slots are the file's, not this route's, but the walk is the only pass
+        //that runs late enough to know which of them this session will never fill
+        restoredPlaceholderIds = placeholders;
 
         //a view that has not arrived yet keeps its slot in the tree instead of having it purged, so the real view can
         //still take the region the file recorded for it

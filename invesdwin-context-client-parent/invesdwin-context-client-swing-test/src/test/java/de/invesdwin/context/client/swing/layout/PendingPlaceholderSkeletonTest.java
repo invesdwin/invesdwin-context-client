@@ -512,6 +512,9 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         final int x = size.indexOf('x');
         return Long.parseLong(size.substring(0, x)) * Long.parseLong(size.substring(x + 1));
     }
+    private static long absoluteDelta(final long a, final long b) {
+        return a >= b ? a - b : b - a;
+    }
 
     /**
      * The repair must not depend on what the views are called. {@code reapplyRegions()} walks the open views, and an
@@ -669,6 +672,96 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
+     * The experiment the "the walk may also close a restored slot" follow-on hinges on: does closing a placeholder
+     * that came from a saved file cost the geometry the file recorded? {@code MissingCDockableStrategy.STORE} says
+     * the location stays stored for a missing dockable - the very mechanism that made a displaced placeholder's
+     * record reappear in every later file - so a dockable arriving later under the same id should take its place
+     * back. Measured against a hand-moved divider, never against the programmed default: if the two agree, the
+     * assertion proves nothing.
+     */
+    @Test
+    public void aPrunedRestoredSlotGivesItsRecordedPlaceBackWhenTheViewArrives() throws Exception {
+        startFromAnEmptyStation();
+        //a layout the fixture itself wrote, with the east column made deliberately narrow by hand
+        showAppViews();
+        final File layoutFile = File.createTempFile("client-swing-pruned-restore", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final String saved = Files.readFileToString(layoutFile);
+            final Pattern pattern = Pattern.compile("divider=\"([0-9.]+)\"");
+            final Matcher matcher = pattern.matcher(saved);
+            final StringBuffer edited = new StringBuffer(saved.length());
+            int moved = 0;
+            while (matcher.find()) {
+                if (Double.parseDouble(matcher.group(1)) > 0.5D) {
+                    matcher.appendReplacement(edited, "divider=\"0.2\"");
+                    moved++;
+                }
+            }
+            matcher.appendTail(edited);
+            Assertions.assertThat(Integer.valueOf(moved)).as("the saved layout has a wide split to move")
+                    .isGreaterThan(Integer.valueOf(0));
+            Assertions.assertThat(Files.writeStringToFileIfDifferent(layoutFile, edited.toString()))
+                    .as("the hand edit reaches the file").isTrue();
+
+            //what the programmed region alone gives this panel: without this baseline the comparison below could
+            //be measuring the hand edit against itself, and "it came back where the file put it" would prove
+            //nothing at all
+            startFromAnEmptyStation();
+            contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+            contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+            final Map<String, String> programmed = DockingTestMeasurements.sizesOf(view("orderDetails"),
+                    view("chart"));
+            final long programmedArea = areaOf(programmed.get("orderDetails"));
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final AView<?, ?> slot = view("orderDetails");
+            Assertions.assertThat(Boolean.valueOf(slot instanceof PlaceholderView))
+                    .as("the restored slot waits as a placeholder").isTrue();
+            final Map<String, String> asSlot = DockingTestMeasurements.sizesOf(view("orderDetails"),
+                    view("chart"));
+            Assertions.assertThat(asSlot).as("the hand-tuned geometry is on screen before anything is pruned")
+                    .hasSize(2);
+            Assertions.assertThat(Long.valueOf(absoluteDelta(areaOf(asSlot.get("orderDetails")),
+                    programmedArea)))
+                    .as("the recorded slot is measurably unlike the programmed placement (file "
+                            + asSlot.get("orderDetails") + ", programmed " + programmed.get("orderDetails") + ")")
+                    .isGreaterThan(Long.valueOf(SETTLE_AREA_TOLERANCE_PX2));
+
+            //close it as the walk would: the slot is not in the plan, and the session owns it through the restore
+            final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+            planned.add("chart");
+            final java.util.Set<String> owned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+            owned.add("orderDetails");
+            final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                    () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, owned)));
+            Assertions.assertThat(dropped).as("the restored, unplanned slot closes").isEqualTo(Integer.valueOf(1));
+            Assertions.assertThat(view("orderDetails")).as("it is gone from the frame").isNull();
+
+            //and now the view that owns that id arrives - late, after the slot was closed
+            contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+            EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+            final Map<String, String> afterArrival = DockingTestMeasurements.sizesOf(view("orderDetails"),
+                    view("chart"));
+            Assertions.assertThat(afterArrival).as("both dockables measured after the arrival").hasSize(2);
+            //the claim under test: the arriving view sits where the FILE put the slot, not where the enum would
+            final long slotArea = areaOf(asSlot.get("orderDetails"));
+            final long arrivedArea = areaOf(afterArrival.get("orderDetails"));
+            Assertions.assertThat(Long.valueOf(absoluteDelta(arrivedArea, programmedArea)))
+                    .as("the arrived view did NOT simply land where the programmed enum would have put it")
+                    .isGreaterThan(Long.valueOf(SETTLE_AREA_TOLERANCE_PX2));
+            Assertions.assertThat(arrivedArea)
+                    .as("the pruned slot's recorded place came back (slot " + asSlot.get("orderDetails")
+                            + ", arrived " + afterArrival.get("orderDetails") + ")")
+                    .isCloseTo(slotArea, org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+        } finally {
+            Files.deleteQuietly(layoutFile);
+        }
+    }
+
+    /**
      * The ghost the live witness caught, and the law that closes it now that ids carry no mark. A placeholder a real
      * view displaces is closed, but the framework keeps its location stored ({@code CControl}' own javadoc on
      * {@code removeDockable} says so while {@code MissingCDockableStrategy.STORE} is in force), so the file saved at
@@ -729,6 +822,41 @@ public class PendingPlaceholderSkeletonTest extends ATest {
                     .as("with its own leftovers closed, the session can persist the arrangement again").isTrue();
         } finally {
             written.delete();
+        }
+    }
+
+    /**
+     * What a restore hands the declaration walk: the ids it pre-created, so the walk can close the ones this session
+     * will not fill. Pinned apart from the prune itself, because the two halves fail differently - a lost provenance
+     * set leaves stale tabs on screen and blocks saves forever, while an over-broad set closes the user's slots.
+     */
+    @Test
+    public void aRestoreRemembersTheSlotsItPreCreated() throws Exception {
+        startFromAnEmptyStation();
+        showAppViews();
+        final File layoutFile = File.createTempFile("client-swing-restored-provenance", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final java.util.Set<String> restored = layoutManager().getRestoredPlaceholderIds();
+            Assertions.assertThat(restored)
+                    .as("the file's own ids, which the walk may now close when this session will not fill them")
+                    .contains("chart", "orderDetails", "positionManager", "alerts", "strategyDetails");
+            //the snapshot is a copy: a caller building its prune set must not be able to edit the library's record
+            restored.clear();
+            Assertions.assertThat(layoutManager().getRestoredPlaceholderIds())
+                    .as("clearing the caller's copy does not clear the library's set").isNotEmpty();
+            //and a declaration route owns only what it declared - the two provenances stay separate
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                    List.of(new PendingRegion("declaredByTheWalk", WorkingAreaLocation.North))));
+            Assertions.assertThat(layoutManager().getRestoredPlaceholderIds())
+                    .as("a declaration does not enter the restore's set, and the restore's set still names the"
+                            + " file's own ids")
+                    .doesNotContain("declaredByTheWalk").contains("chart");
+        } finally {
+            Files.deleteQuietly(layoutFile);
         }
     }
 
