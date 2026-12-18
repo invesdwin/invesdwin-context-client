@@ -179,10 +179,9 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
      * cell has to pin, and the cells live in another package.
      */
     public static String displayName(final String placeholderId) {
-        final String stripped = placeholderId;
-        final StringBuilder out = new StringBuilder(stripped.length() + 8);
-        for (int i = 0; i < stripped.length(); i++) {
-            final char c = stripped.charAt(i);
+        final StringBuilder out = new StringBuilder(placeholderId.length() + 8);
+        for (int i = 0; i < placeholderId.length(); i++) {
+            final char c = placeholderId.charAt(i);
             if (c == ':' || c == '-' || c == '_' || c == '.' || c == ' ') {
                 if (out.length() > 0 && out.charAt(out.length() - 1) != ' ') {
                     out.append(' ');
@@ -194,7 +193,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 out.append(Character.toUpperCase(c));
                 continue;
             }
-            if (Character.isUpperCase(c) && !Character.isUpperCase(stripped.charAt(i - 1))) {
+            if (Character.isUpperCase(c) && !Character.isUpperCase(placeholderId.charAt(i - 1))) {
                 out.append(' ');
             }
             out.append(c);

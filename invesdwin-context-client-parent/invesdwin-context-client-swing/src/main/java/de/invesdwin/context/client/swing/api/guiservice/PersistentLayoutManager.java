@@ -228,11 +228,15 @@ public class PersistentLayoutManager {
     }
 
     /**
-     * The low-level placer: one placeholder per region, in the given sequence, plus the two licences that make a
-     * placeholder survive until its view arrives. Every declaration route comes through here ({@link
-     * #declarePendingRegions(Iterable)} after it has ordered and de-duplicated, and {@code restoreLayout} after it has
-     * read the file's ids), so the licence to re-apply programmed regions after a displacement lives in one place: an
-     * earlier version granted it in only one route, and the other one silently flattened the frame.
+     * The low-level placer for a DECLARATION: one placeholder per region, in the given sequence, plus the two licences
+     * that make a placeholder survive until its view arrives. It is the single place the skeleton-mode licence is granted
+     * and the {@code STORE} strategy is set - an earlier version licensed only one of the two declaration routes, and the
+     * other one silently flattened the frame.
+     * <p>
+     * {@code restoreLayout} deliberately does NOT come through here. Its placeholders are placed so the file's own
+     * geometry can be read over them, and a session that restored an arrangement must never hold the licence to
+     * re-apply programmed regions - that repair would throw away the dividers the user tuned, which is what the
+     * hand-tuned-layout cell and {@code ContentPane.enterSkeletonMode}'s own guard pin.
      * <p>
      * A declaration may carry a label; a restored layout has none, since the file records ids only.
      */
