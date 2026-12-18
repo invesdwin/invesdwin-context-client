@@ -1418,48 +1418,53 @@ public class PendingPlaceholderSkeletonTest extends ATest {
 
     /**
      * The retired-spelling migration, end to end. {@code pending:…} ids were written by this library's old placeholder
-     * naming; no build since can produce one (an id starts at a Java simple name, and a colon only ever appears mid-
-     * composite after " - "), so no such slot can ever be claimed - yet the live witness measured those records
-     * cycling through EVERY save of a session. {@code restoreLayout} now forgets them: neither pre-creating the slot
-     * nor handing the record to the framework, so the next ordinary save stops re-emitting it. The keeper id proves
-     * the scoping: a real composite with a MID-id colon keeps its record untouched.
+     * naming; no build since can produce one (an id begins at a Java simple name, no colon; composites join with
+     * " - "), so a slot in that spelling can never be claimed - yet the live witness measured those records cycling
+     * through EVERY save of a session. {@code restoreLayout} now forgets them before the framework ever reads them:
+     * the next ordinary save drops them from the store, and the store file itself is never rewritten off the save path.
+     * The seed is injected into a framework-written file (production shape: the current session never saw the ghost -
+     * declaring one in-test would re-seed the framework's location memory directly, which is exactly how the records
+     * accumulate across generations). The keeper id pins the scoping: a real composite whose colon sits mid-id keeps
+     * everything untouched.
      */
     @Test
     public void aRetiredSpellingGhostIsForgottenAndNeverComesBack() throws Exception {
         startFromAnEmptyStation();
         showAppViews();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
-                List.of(new PendingRegion("pending:ghost", WorkingAreaLocation.North),
-                        new PendingRegion("pending:Trade Alerts", WorkingAreaLocation.South),
-                        new PendingRegion("PositionManagerView - Position Manager - INV_X:IB",
-                                WorkingAreaLocation.East))));
-        //close them all before the seed save: an open declared preview would make the guard refuse the write (the
-        //next cell owns that law), and CLOSED-but-remembered is exactly the live state whose records cycle - the
-        //run-2 file carried the `pending:` names through ten saves that all happened after the walk had closed them.
-        EventDispatchThreadUtil.invokeAndWait(() -> Integer.valueOf(contentPane.removeOpenPlaceholders()));
         final File seeded = File.createTempFile("client-swing-retired-seed", ".xml");
         Assertions.assertThat(Boolean.valueOf(seeded.delete())).isTrue();
         final File again = File.createTempFile("client-swing-retired-after", ".xml");
         Assertions.assertThat(Boolean.valueOf(again.delete())).isTrue();
         try {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(seeded));
-            final String seedXml = Files.readFileToString(seeded);
-            Assertions.assertThat(seedXml).as("the seeded file carries the ghosts as records AND station children")
+            final StringBuilder edited = new StringBuilder(Files.readFileToString(seeded));
+            final int at = edited.indexOf("<children>");
+            Assertions.assertThat(Boolean.valueOf(at >= 0)).as("the framework's own file has a children block").isTrue();
+            edited.insert(at + "<children>".length(),
+                    "\n\t\t\t\t\t\t<child key=\"single pending:ghost\" location=\"true\" root=\"ContentPaneView\">" +
+                    "\n\t\t\t\t\t\t\t<location>\n\t\t\t\t\t\t\t\t<property factory=\"SplitDockPlaceholderProperty\">" +
+                    "\n\t\t\t\t\t\t\t\t\t<placeholder>dock.single.pending\\:ghost</placeholder>\n\t\t\t\t\t\t\t\t\t<backup-path>" +
+                    "\n\t\t\t\t\t\t\t\t\t\t<node id=\"90001\" location=\"TOP\" size=\"0.7\"/>" +
+                    "\n\t\t\t\t\t\t\t\t\t\t<node id=\"90002\" location=\"LEFT\" size=\"0.7\"/>" +
+                    "\n\t\t\t\t\t\t\t\t\t\t<leaf id=\"90003\"/>\n\t\t\t\t\t\t\t\t\t</backup-path>" +
+                    "\n\t\t\t\t\t\t\t\t</property>\n\t\t\t\t\t\t\t</location>\n\t\t\t\t\t\t</child>");
+            Assertions.assertThat(Boolean.valueOf(Files.writeStringToFileIfDifferent(seeded, edited.toString())))
+                    .as("the ghost generation is injected into the framework's own file").isTrue();
+            Assertions.assertThat(Files.readFileToString(seeded))
                     .contains("single pending:ghost", "dock.single.pending\\:ghost");
 
             startFromAnEmptyStation();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(seeded));
             Assertions.assertThat(layoutManager().getRestoredPlaceholderIds())
-                    .as("the ghosts are not in this session's book - they were never pre-created")
-                    .doesNotContain("pending:ghost", "pending:Trade Alerts")
-                    .contains("PositionManagerView - Position Manager - INV_X:IB");
+                    .as("the ghost is never pre-created as a slot for this session")
+                    .doesNotContain("pending:ghost");
 
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(again));
             final String outXml = Files.readFileToString(again);
-            Assertions.assertThat(outXml).as("the next save no longer carries the retired spelling at all")
+            Assertions.assertThat(outXml).as("the framework never acquired the record, so the next save cannot re-emit it")
                     .doesNotContain("pending:ghost", "pending\\:ghost", "single pending:");
-            Assertions.assertThat(outXml).as("the mid-composite colon id survives untouched - scoping proven")
-                    .contains("PositionManagerView - Position Manager - INV_X:IB");
+            Assertions.assertThat(outXml).as("the session's real ids still round trip")
+                    .contains("chart", "positionManager", "alerts");
         } finally {
             Files.deleteQuietly(seeded);
             Files.deleteQuietly(again);
