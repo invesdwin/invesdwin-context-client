@@ -158,14 +158,13 @@ public class ContentPane {
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public int pruneUnclaimedPlaceholders(final Set<String> claimedIds) {
-        int dropped = 0;
-        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
         if (claimedIds == null) {
             //fail closed: a caller that cannot name the ids it plans must not clear the frame. The explicit
             //verb for closing every preview is removeOpenPlaceholders().
             LOG.warn("Not pruning placeholders: no planned ids given.");
             return 0;
         }
+        int dropped = 0;
         for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
             if (!(view instanceof PlaceholderView)) {
                 continue;

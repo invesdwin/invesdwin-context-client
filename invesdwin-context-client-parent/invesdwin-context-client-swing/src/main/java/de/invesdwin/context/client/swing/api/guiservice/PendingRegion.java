@@ -34,6 +34,10 @@ public class PendingRegion implements Comparable<PendingRegion> {
         this(placeholderId, null, location, DEFAULT_PRIORITY);
     }
 
+    public PendingRegion(final String placeholderId, final IWorkingAreaLocation location, final int priority) {
+        this(placeholderId, null, location, priority);
+    }
+
     public PendingRegion(final String placeholderId, final String label, final IWorkingAreaLocation location) {
         this(placeholderId, label, location, DEFAULT_PRIORITY);
     }
