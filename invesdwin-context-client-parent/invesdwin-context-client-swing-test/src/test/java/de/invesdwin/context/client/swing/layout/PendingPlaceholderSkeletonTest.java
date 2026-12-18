@@ -669,117 +669,113 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
-     * The ghost the live witness caught, and the law that closes it. A placeholder a real view displaces is closed, but
-     * the framework keeps its location stored ({@code CControl}'s own javadoc on {@code removeDockable} says so while
-     * {@code MissingCDockableStrategy.STORE} is in force), so the file saved at exit carries those records next to the
-     * real views - and the next start reopens them as tabs nothing can fill (witnessed live at 18:41: the file restored
-     * "for [8] dockables" when only five names are real). The same shape recurs whenever a configuration changes: a
-     * strategy or connection this start does not run left a perfectly real-looking id in the file.
+     * The ghost the live witness caught, and the law that closes it now that ids carry no mark. A placeholder a real
+     * view displaces is closed, but the framework keeps its location stored ({@code CControl}' own javadoc on
+     * {@code removeDockable} says so while {@code MissingCDockableStrategy.STORE} is in force), so the file saved at
+     * exit carries those records next to the real views - and the next start reopens them as tabs nothing can fill
+     * (witnessed live: the file restored "for [8] dockables" when only five names are real).
      * <p>
-     * With a declared id there is no invented name to recognise, so the refusal cannot live at the read any more: at
-     * restore time the session does not yet know which ids it will produce (no strategy or connection has registered).
-     * The law moved to the pass that DOES know - the application's declaration walk closes every slot whose id it does
-     * not claim. Asserted with its negative, because a prune that prunes nothing and a prune that purges the frame both
-     * look like "the panel is missing".
+     * A declared id looks exactly like a real one, so the read side cannot tell them apart: at restore time no strategy
+     * or connection has registered yet, and "not yet" and "never" are the same sentence from where the file is read.
+     * The law therefore lives with the pass that DOES know - the application's declaration walk - and it is
+     * provenance-scoped: it closes the previews it made and no longer plans, and leaves a file's slots to the views that
+     * have yet to register.
      */
     @Test
-    public void aSlotTheSessionWillNotFillIsPrunedOnceThePlannedIdsAreKnown() throws Exception {
+    public void aPreviewTheWalkNoLongerPlansIsClosedAndTheSaveGuardClears() throws Exception {
         startFromAnEmptyStation();
-        //a session that ran a strategy this start does not: its panel left a record in the file, exactly as the live
-        //witness saw, and now that record carries a real-looking id rather than a prefixed one
-        final String unclaimed = "TradingChartView - ChartViewImpl - main - INV_OldStrategy - IB";
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(
-                List.of(new PendingRegion("chart", WorkingAreaLocation.Center),
-                        new PendingRegion("orderDetails", WorkingAreaLocation.East),
-                        new PendingRegion(unclaimed, WorkingAreaLocation.East))));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("three placeholders open")
-                .containsOnly("chart", "orderDetails", unclaimed);
+        final String stale = "TradingChartView - ChartViewImpl - main - INV_OldStrategy - IB";
+        final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("chart", WorkingAreaLocation.Center, 1000),
+                        new PendingRegion("orderDetails", WorkingAreaLocation.East, 1000),
+                        new PendingRegion(stale, WorkingAreaLocation.East, 1001))));
+        Assertions.assertThat(placed).as("three previews placed").containsExactly("chart", "orderDetails", stale);
 
         contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
         contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the two claimed placeholders displaced")
-                .isEmpty();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("the two claimed previews were adopted; the stale one still stands in")
+                .containsExactly(stale);
 
-        final File layoutFile = File.createTempFile("client-swing-prune-restore", ".xml");
-        Assertions.assertThat(layoutFile.delete()).isTrue();
+        final File blocked = File.createTempFile("client-swing-stale-blocks-save", ".xml");
+        Assertions.assertThat(Boolean.valueOf(blocked.delete())).isTrue();
         try {
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
-            final String xml = Files.readFileToString(layoutFile);
-            //the precondition, asserted rather than assumed: the framework kept the record of the slot nothing filled,
-            //which is what makes a read-side rule impossible and a declaration-side rule necessary
-            Assertions.assertThat(xml.contains(unclaimed)).as("the saved file does carry the unclaimed record").isTrue();
-
-            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
-            //negative control: an unfiltered restore reopens every record the file names, claimed or not
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("restore cannot know which ids this session will produce")
-                    .contains("chart", "orderDetails", unclaimed);
-
-            final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
-            planned.add("chart");
-            planned.add("orderDetails");
-            final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
-                    () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned)));
-            Assertions.assertThat(dropped).as("exactly the unclaimed slot goes").isEqualTo(Integer.valueOf(1));
-            Assertions.assertThat(view(unclaimed)).as("the slot nothing will fill is closed").isNull();
-            //asserted per id, never by size: this suite runs in one JVM and other cells leave their own placeholders open
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("the slots this session does claim stay reserved").contains("chart", "orderDetails");
-
-            //the guard the prune exists to clear: while the unclaimed slot stood open, no save was allowed. Fill the
-            //claimed ones and a save must land.
-            contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
-            contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("nothing left pending").doesNotContain("chart",
-                    "orderDetails");
-            final File prunedSave = File.createTempFile("client-swing-after-prune", ".xml");
-            Assertions.assertThat(prunedSave.delete()).isTrue();
-            try {
-                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(prunedSave));
-                Assertions.assertThat(Boolean.valueOf(prunedSave.exists()))
-                        .as("a session whose leftover slots were closed can save its arrangement again").isTrue();
-            } finally {
-                prunedSave.delete();
-            }
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(blocked));
+            Assertions.assertThat(Boolean.valueOf(blocked.isFile()))
+                    .as("one stale preview is enough to refuse every later save - which is why it has to go").isFalse();
         } finally {
-            layoutFile.delete();
+            blocked.delete();
+        }
+
+        //the next pass of the walk: the strategy that owned [stale] is gone, so the plan no longer names it
+        final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        planned.add("chart");
+        planned.add("orderDetails");
+        final java.util.Set<String> declared = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        declared.add("chart");
+        declared.add("orderDetails");
+        declared.add(stale);
+        final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, declared)));
+        Assertions.assertThat(dropped).as("exactly the stale preview goes").isEqualTo(Integer.valueOf(1));
+        Assertions.assertThat(view(stale)).as("closed, not merely hidden").isNull();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("nothing is pending now").isEmpty();
+
+        final File written = File.createTempFile("client-swing-after-prune", ".xml");
+        Assertions.assertThat(Boolean.valueOf(written.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(written));
+            Assertions.assertThat(Boolean.valueOf(written.isFile()))
+                    .as("with its own leftovers closed, the session can persist the arrangement again").isTrue();
+        } finally {
+            written.delete();
         }
     }
 
     /**
-     * The narrow negative: pruning by the planned ids must not become a purge. A dockable the user closed keeps its
-     * stored record in the file so it comes back where they put it, and a null claimed set is the "close everything"
-     * form the restore path uses - both shapes asserted, because the difference is invisible until one of them destroys
-     * somebody's layout.
+     * The three negatives, because a prune that prunes nothing and a prune that purges the frame look identical in a
+     * run log: a slot the walk never declared - which is every slot a restored layout made for a view that has not
+     * registered yet - stays reserved; a re-ask that still plans everything drops nothing; and a caller that cannot name
+     * both sets changes nothing at all.
      */
     @Test
-    public void pruneKeepsTheSlotsAReconfigurationStillPlans() throws Exception {
+    public void pruneNeverClosesASlotItDidNotDeclare() throws Exception {
         startFromAnEmptyStation();
+        //the restore route's placeholders: real ids from a file, for views this session has not registered yet
         EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(
                 List.of(new PendingRegion("chart", WorkingAreaLocation.Center),
                         new PendingRegion("orderDetails", WorkingAreaLocation.East))));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("two slots reserved by the file")
+                .containsOnly("chart", "orderDetails");
+
         final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
         planned.add("chart");
         planned.add("orderDetails");
-        final Integer kept = EventDispatchThreadUtil.invokeAndWait(
-                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned)));
-        Assertions.assertThat(kept).as("a re-ask that still plans everything drops nothing").isZero();
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both spaces still reserved")
+        final java.util.Set<String> walkDeclarations = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, walkDeclarations)));
+        Assertions.assertThat(dropped).as("the walk declared nothing, so it may not close the file's slots").isZero();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("both slots still reserved")
                 .containsOnly("chart", "orderDetails");
 
-        final Integer refused = EventDispatchThreadUtil.invokeAndWait(
-                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(null)));
-        Assertions.assertThat(refused).as("a caller with no plan at all must not purge the frame").isZero();
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("nothing was pruned")
+        walkDeclarations.add("chart");
+        dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, walkDeclarations)));
+        Assertions.assertThat(dropped).as("a pass that still plans everything it declared drops nothing").isZero();
+
+        dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(null, walkDeclarations)));
+        Assertions.assertThat(dropped).as("no plan named is not the same as an empty plan").isZero();
+        dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, null)));
+        Assertions.assertThat(dropped).as("no provenance named is not the same as nothing declared").isZero();
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the frame survives every refusal")
                 .containsOnly("chart", "orderDetails");
 
         final Integer cleared = EventDispatchThreadUtil.invokeAndWait(
                 () -> Integer.valueOf(contentPane.removeOpenPlaceholders()));
         Assertions.assertThat(cleared).as("the explicit verb for closing every preview still works")
                 .isEqualTo(Integer.valueOf(2));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the region is clear").doesNotContain("chart",
-                "orderDetails");
     }
 
     /**

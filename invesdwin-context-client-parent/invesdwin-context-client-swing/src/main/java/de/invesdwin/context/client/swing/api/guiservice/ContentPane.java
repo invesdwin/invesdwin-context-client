@@ -146,22 +146,28 @@ public class ContentPane {
     }
 
     /**
-     * Closes every placeholder whose id is not in {@code claimedIds}, and answers how many went. The application's
-     * registration pass calls this with the dockable ids it now intends to open: a slot restored from a saved layout, or
-     * declared by a configuration this session has since dropped, names a view that will never arrive, and one open
-     * placeholder makes every later save refuse ({@code PersistentLayoutManager.saveLayout}). It cannot be decided any
-     * earlier - at restore time no strategy or connection has registered yet, so the set of ids this session will produce
-     * does not exist - which is what makes the declaration pass, not the file, the place where the answer is known.
+     * Closes the placeholders THIS route declared and no longer plans, and answers how many went. The application's
+     * registration pass calls it on every pass with both sets: {@code plannedIds} are the dockable ids it intends to
+     * open now, {@code declaredIds} every id it has ever placed a preview for. A configuration change (a strategy
+     * stopped, a chart hidden, a different connection set) leaves its preview standing in the frame, and one open
+     * placeholder makes every later save refuse ({@code PersistentLayoutManager.saveLayout}).
      * <p>
-     * A null {@code claimedIds} refuses rather than purging: "I do not know my planned ids" and "I plan nothing"
-     * must not have the same effect on somebody's frame.
+     * The provenance filter is not a nicety. A placeholder restored from a saved layout names a view this session has
+     * not registered yet, and at declaration time the pass cannot tell "not yet" from "never" - so closing everything
+     * unclaimed would throw away the arrangement the file recorded, which is the very thing the save guard protects.
+     * The walk's own leftovers are exactly the ids it declares, so it prunes those and only those; a slot it never made
+     * stays until a real view fills it.
+     * <p>
+     * Either set missing refuses the whole call rather than purging: "I do not know my plan" and "I plan nothing" must
+     * not have the same effect on somebody's frame. {@link #removeOpenPlaceholders()} stays the explicit verb for
+     * closing every preview.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
-    public int pruneUnclaimedPlaceholders(final Set<String> claimedIds) {
-        if (claimedIds == null) {
-            //fail closed: a caller that cannot name the ids it plans must not clear the frame. The explicit
-            //verb for closing every preview is removeOpenPlaceholders().
-            LOG.warn("Not pruning placeholders: no planned ids given.");
+    public int pruneUnclaimedPlaceholders(final Set<String> plannedIds, final Set<String> declaredIds) {
+        if (plannedIds == null || declaredIds == null) {
+            LOG.warn("Not pruning placeholders: planned ids [%s], declared ids [%s] - a caller that cannot name both"
+                    + " must not clear the frame.", plannedIds != null ? "given" : "null",
+                    declaredIds != null ? "given" : "null");
             return 0;
         }
         int dropped = 0;
@@ -169,7 +175,11 @@ public class ContentPane {
             if (!(view instanceof PlaceholderView)) {
                 continue;
             }
-            if (claimedIds.contains(view.getId())) {
+            if (!declaredIds.contains(view.getId())) {
+                //not this route's preview: it came from the file, or from another declaration route
+                continue;
+            }
+            if (plannedIds.contains(view.getId())) {
                 continue;
             }
             removeView(view);
