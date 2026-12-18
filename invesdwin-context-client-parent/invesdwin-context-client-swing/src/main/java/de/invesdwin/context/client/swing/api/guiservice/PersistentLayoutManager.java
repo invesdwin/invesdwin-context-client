@@ -120,11 +120,15 @@ public class PersistentLayoutManager {
      * dock.single.&lt;encoded id&gt;).
      */
     private static final String SINGLE_PLACEHOLDER_PREFIX = "dock.single.";
+    private static final String PLACEHOLDER_ELEMENT_NAME = "placeholder";
+
+    private static final Log LOG = new Log(PersistentLayoutManager.class);
 
     /**
-     * The placeholder ids the last {@code restoreLayout} pre-created, so the application's declaration walk can close the
-     * ones this session will not fill. A walk owns its own previews and would otherwise leave a stale file's records on
-     * screen forever - and one open placeholder makes every later save refuse.
+     * The placeholder ids the last {@code restoreLayout} pre-created, so the application's declaration walk can close
+     * the ones this session will not fill. A walk owns its own previews and would otherwise leave a stale file's
+     * records on screen forever; and the save guard treats these as the arrangement rather than as a half-built frame,
+     * until a declaration takes the id over ({@code preparePlaceholders}).
      * <p>
      * Closing a restored slot costs no geometry, measured rather than assumed: {@code MissingCDockableStrategy.STORE}
      * keeps the location for the id, so a dockable arriving later takes the recorded place back (the cell
@@ -133,10 +137,15 @@ public class PersistentLayoutManager {
      * every later file - here it is used instead of merely survived.
      */
     private volatile Set<String> restoredPlaceholderIds = ILockCollectionFactory.getInstance(false).newLinkedSet();
-    private static final String PLACEHOLDER_ELEMENT_NAME = "placeholder";
 
-    private static final Log LOG = new Log(PersistentLayoutManager.class);
-
+    /**
+     * Every id any DECLARATION route placed in this session ({@code preparePlaceholders} is the single placer), so an
+     * application that re-plans can name what it owns without keeping a second book of its own. The two provenances
+     * answer different questions: a declared id may be closed when the plan no longer names it, a restored id may only
+     * be closed by a pass that has a plan, and a restored id stops being "the file's" the moment a declaration takes it
+     * over.
+     */
+    private volatile Set<String> declaredPlaceholderIds = ILockCollectionFactory.getInstance(false).newLinkedSet();
     @Inject
     private ContentPane contentPane;
     @Inject
@@ -160,10 +169,10 @@ public class PersistentLayoutManager {
      * a restore produces neither. So the pass that fills previewed spaces is invited here.
      */
     private final List<Runnable> layoutAppliedListeners = new ArrayList<>();
-
+
     /** The layout this session last saved or applied under a name; the submenu marks it. */
     private volatile String currentNamedLayout;
-
+
     public String getLastWriteThreadName() {
         return lastWriteThreadName;
     }
@@ -188,8 +197,8 @@ public class PersistentLayoutManager {
         }
         return null;
     }
-
-
+
+
 
     /**
      * The platform half of the pending-region feature. One placeholder per space the application expects to fill later,
@@ -255,6 +264,15 @@ public class PersistentLayoutManager {
      */
     public void preparePlaceholders(final Collection<PendingRegion> pendingViews) {
         contentPane.enterSkeletonMode();
+        //A placeholder placed by a DECLARATION belongs to this session's plan, even where an earlier restore had
+        //pre-created the same id: the save guard's exemption for the file's own slots is a loan, not a permanent
+        //character of the id. Measured rather than argued - without this transfer, one restore early in a session
+        //excused every later preview sharing an id with it, and five guard cells went red the moment the guard started
+        //subtracting the restore's ids at all (14:00 today).
+        for (final PendingRegion claimed : pendingViews) {
+            restoredPlaceholderIds.remove(claimed.getPlaceholderId());
+        }
+        declaredPlaceholderIds.addAll(idsOf(pendingViews));
         for (final PendingRegion pendingView : pendingViews) {
             contentPane.showView(new PlaceholderView(pendingView.getPlaceholderId(), pendingView.getLabel()),
                     pendingView.getLocation(), false);
@@ -275,6 +293,16 @@ public class PersistentLayoutManager {
         return copy;
     }
 
+    /**
+     * The ids this session's declaration routes placed (including a listener reserving its own space at the moment it
+     * opens - see the trading walk). Handed out as a copy for the same reason as {@link #getRestoredPlaceholderIds()}.
+     */
+    public Set<String> getDeclaredPlaceholderIds() {
+        final Set<String> copy = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        copy.addAll(declaredPlaceholderIds);
+        return copy;
+    }
+
     private static Set<String> idsOf(final Collection<PendingRegion> pendingViews) {
         final Set<String> ids = ILockCollectionFactory.getInstance(false).newLinkedSet();
         for (final PendingRegion pendingView : pendingViews) {
@@ -292,6 +320,13 @@ public class PersistentLayoutManager {
         //was "//not yet": the arrangement could only ever be saved by hand with Ctrl+S, which is why restoring it was
         //the only way the app ever got the layout its users wanted
         final Set<String> pending = contentPane.getOpenPlaceholderIds();
+        //Two kinds of open placeholder, and only one of them means "this frame is half-built". A slot whose id the
+        //saved file already named IS the arrangement the save exists to keep: writing it back re-emits what was read,
+        //whatever this session did with it in between - and refusing on it made a start that restores a long-lived
+        //file unable to save ever again (witnessed live today at 13:00: [51] restored slots, every later autosave
+        //refused, the file frozen at 174,180 bytes because no write happened at all). A preview whose id the file
+        //never named is the arrangement this session is building, and that one still blocks.
+        pending.removeAll(restoredPlaceholderIds);
         if (!pending.isEmpty()) {
             //the arrangement is saved when the frame is hidden, which on an early-UI start can happen while the
             //placeholders are still open; persisting that skeleton would replace the user's layout with placeholders
@@ -381,8 +416,9 @@ public class PersistentLayoutManager {
         //Deliberately no "skip if nothing changed" guard: the only cheap detector is the view
         //census, and a divider drag - the edit a user makes most often - changes nothing in it, so such a
         //guard would silently drop the very arrangement the teardown save exists to keep. Re-writing a file
-        //that is already correct costs one write, and the placeholder records it re-emits stay inert, because
-        //restore refuses them by the placeholder-prefix rule.
+        //that is already correct costs one write, and the placeholder records it re-emits are the file's own slots:
+        //restore puts them back and they never block a save, because the guard counts only the previews a session
+        //declared for views it has not opened yet.
         if (!EventDispatchThreadUtil.isEventDispatchThread()) {
             //the whole publish, not just the framework call: the staging write, the stamp and the rename belong on the
             //EDT like every other writer's. Measured (a SIGTERM'd Swing JVM): inside a shutdown hook the EDT is still
@@ -750,6 +786,9 @@ public class PersistentLayoutManager {
             return false;
         }
         final Set<String> pending = contentPane.getOpenPlaceholderIds();
+        //same split as saveLayout: a named layout of a restored frame is a legitimate thing to capture, and the file's
+        //own slots are not a half-built arrangement.
+        pending.removeAll(restoredPlaceholderIds);
         if (!pending.isEmpty()) {
             LOG.info("Not saving the layout as [%s]: [%s] views are still pending - [%s].",
                     NamedLayouts.toName(target), Integer.valueOf(pending.size()), pending);

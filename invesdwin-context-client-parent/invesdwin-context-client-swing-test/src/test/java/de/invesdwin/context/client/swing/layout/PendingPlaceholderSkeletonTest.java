@@ -19,6 +19,7 @@ import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.guiservice.PendingRegion;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
+import de.invesdwin.context.client.swing.frame.content.ContentPaneDockable;
 import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.test.FrameFixtureStub;
@@ -293,6 +294,16 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(Boolean.valueOf(placeholder instanceof PlaceholderView))
                 .as("the placeholder is on screen before the view arrives").isTrue();
 
+        //what the framework stamped for the placeholder, so the restamp after adoption is a measured change and not
+        //an assumption: the tab text, the hover text and the quiet glyph all belong to the reservation.
+        final ContentPaneDockable reserved = (ContentPaneDockable) placeholder.getDockable();
+        final String reservedTitle = reserved.getTitleText();
+        final String reservedToolTip = reserved.getTitleToolTip();
+        Assertions.assertThat(reservedTitle).as("the placeholder's tab shows its label, not the raw id")
+                .isEqualTo("Position Manager");
+        Assertions.assertThat(Boolean.valueOf(reserved.getTitleIcon() != null))
+                .as("the placeholder stamps its own quiet glyph").isTrue();
+
         final IdDeclaredAheadTestModelView arriving = new IdDeclaredAheadTestModelView("model:pm");
         contentPane.showView(arriving, WorkingAreaLocation.South, false);
 
@@ -318,6 +329,26 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(arriving.getDockableUniqueId())
                 .as("adoption keeps the arriving view's own dockable id")
                 .isEqualTo(arriving.getId());
+        //The claim the narrower mutation needs: not that a dockable with this id exists afterwards (a close-then-add
+        //gives one too), but that it is the SAME object the placeholder held. That is what carries the split node, the
+        //leaf and the tab position, and nothing else in the suite pins it.
+        //the placeholder's OWN dockable, captured before the arrival: getDockable() on the handed-over placeholder
+        //re-creates one (AView nulls its field in replaceView), so re-reading it here would compare against a fresh
+        //object and the assertion would prove nothing.
+        Assertions.assertThat(arriving.getDockable())
+                .as("the placeholder's dockable object itself was handed over - adoption, not close and re-add")
+                .isSameAs(reserved);
+        //...and the chrome moved with it: a filled space must stop advertising the reservation.
+        final ContentPaneDockable adopted = (ContentPaneDockable) arriving.getDockable();
+        final String expectedTitle = arriving.getTitle() != null ? arriving.getTitle() : adopted.getUniqueId();
+        Assertions.assertThat(adopted.getTitleText()).as("the tab text comes from the arriving view now")
+                .isEqualTo(expectedTitle);
+        Assertions.assertThat(adopted.getTitleText()).as("and is no longer the placeholder's label")
+                .isNotEqualTo(reservedTitle);
+        Assertions.assertThat(adopted.getTitleToolTip()).as("the hover text moved too")
+                .isNotEqualTo(reservedToolTip);
+        Assertions.assertThat(adopted.getTitleIcon()).as("the reservation glyph is gone with the reservation")
+                .isSameAs(arriving.getIcon());
     }
 
     /**
@@ -762,6 +793,50 @@ public class PendingPlaceholderSkeletonTest extends ATest {
     }
 
     /**
+     * The declared half of the reclaim law. The restored case has its own experiment cell; this one asks what closing
+     * a preview the WALK made costs when the view arrives later, or when the session simply re-plans - because the
+     * prune is only safe if the place is not lost. It is not: {@code STORE} keeps a closed dockable's location under
+     * its id, so the record survives into the file and the next start restores the slot. Measured, not assumed: the
+     * gate arm {@code store-purged} (the same line setting {@code PURGE} instead of {@code STORE}) turns this red.
+     */
+    @Test
+    public void aPrunedDeclaredPreviewStillKeepsItsRecordForALateArrival() throws Exception {
+        startFromAnEmptyStation();
+        final String late = "PositionManagerView - Position Manager - INV_X - B[1_0]";
+        final List<String> placed = EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion("chart", WorkingAreaLocation.Center, 1000),
+                        new PendingRegion(late, "Position Manager", WorkingAreaLocation.South, 2000))));
+        Assertions.assertThat(placed).as("both spaces previewed").containsExactly("chart", late);
+        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+
+        //the next pass no longer plans [late]; it is the walk's own preview, so the provenance filter lets it go
+        final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        planned.add("chart");
+        final java.util.Set<String> owned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        owned.add("chart");
+        owned.add(late);
+        final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, owned)));
+        Assertions.assertThat(dropped).as("the stale preview closes").isEqualTo(Integer.valueOf(1));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("nothing stands in the frame any more").isEmpty();
+
+        final File layoutFile = File.createTempFile("client-swing-pruned-declared", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(Boolean.valueOf(layoutFile.isFile()))
+                    .as("with no preview open the session can persist again").isTrue();
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            Assertions.assertThat(layoutManager().getRestoredPlaceholderIds())
+                    .as("the pruned preview's place came back in the file as a slot for the next start")
+                    .contains(late);
+        } finally {
+            Files.deleteQuietly(layoutFile);
+        }
+    }
+
+    /**
      * The ghost the live witness caught, and the law that closes it now that ids carry no mark. A placeholder a real
      * view displaces is closed, but the framework keeps its location stored ({@code CControl}' own javadoc on
      * {@code removeDockable} says so while {@code MissingCDockableStrategy.STORE} is in force), so the file saved at
@@ -858,6 +933,98 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         } finally {
             Files.deleteQuietly(layoutFile);
         }
+    }
+
+    /**
+     * The guard's two kinds of open placeholder, separated. A preview the walk declared stands for a view that has not
+     * arrived, so the frame is genuinely half-built and the save must wait. A slot the file itself restored IS the
+     * arrangement: a session that restores a long-lived file and registers nothing would otherwise be unable to save
+     * ever again (measured live today: restored [51] slots, every later save refused, the file frozen).
+     */
+    @Test
+    public void aRestoredSlotNeverBlocksASaveWhileADeclaredPreviewDoes() throws Exception {
+        startFromAnEmptyStation();
+        showAppViews();
+        final File written = File.createTempFile("client-swing-restored-save", ".xml");
+        Assertions.assertThat(Boolean.valueOf(written.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(written));
+            Assertions.assertThat(Boolean.valueOf(written.isFile())).as("baseline save lands").isTrue();
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(written));
+            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                    .as("the restore pre-created the file's slots as placeholders").isNotEmpty();
+            final File again = File.createTempFile("client-swing-restored-save-again", ".xml");
+            Assertions.assertThat(Boolean.valueOf(again.delete())).isTrue();
+            try {
+                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(again));
+                Assertions.assertThat(Boolean.valueOf(again.isFile()))
+                        .as("a frame whose placeholders all came from the file is the arrangement, not a half-built one")
+                        .isTrue();
+                Assertions.assertThat(again.length()).as("and it re-emits them at a comparable size")
+                        .isGreaterThan(Integer.valueOf(1000));
+            } finally {
+                again.delete();
+            }
+
+            //now the other provenance: a preview this session declared for a view it has not opened
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                    List.of(new PendingRegion("aPreviewOfSomethingNotArrivingYet", WorkingAreaLocation.North))));
+            final File blocked = File.createTempFile("client-swing-preview-blocks-save", ".xml");
+            Assertions.assertThat(Boolean.valueOf(blocked.delete())).isTrue();
+            try {
+                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(blocked));
+                Assertions.assertThat(Boolean.valueOf(blocked.isFile()))
+                        .as("a declared preview still refuses the save - that frame is genuinely incomplete").isFalse();
+            } finally {
+                blocked.delete();
+            }
+        } finally {
+            written.delete();
+        }
+    }
+
+    /**
+     * The library, not the application, is now the book of what a session declared: every route that places a
+     * placeholder goes through {@code preparePlaceholders}, so a re-planning walk can name its own leftovers without
+     * keeping a second list - which matters precisely because a listener can now reserve its own space outside the
+     * walk (the lock order forbids calling the walk from inside a listener's monitor).
+     */
+    @Test
+    public void everyDeclarationRouteRegistersItsOwnIds() throws Exception {
+        startFromAnEmptyStation();
+        //The book is session-wide, so a cell can never assert it is empty - another cell declared something earlier in
+        //the same JVM. What is pinned is the DELTA for ids this cell owns, which is also the shape a production walk
+        //sees: it asks "is this mine", not "is this book empty".
+        final String byListener = "reservedByAListenerAtItsArrival.declaredCell";
+        final String byWalk = "reservedByAWalk.declaredCell";
+        final java.util.Set<String> before = layoutManager().getDeclaredPlaceholderIds();
+        Assertions.assertThat(Boolean.valueOf(!before.contains(byListener) && !before.contains(byWalk)))
+                .as("these two ids are this cell's own").isTrue();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(
+                List.of(new PendingRegion(byListener, WorkingAreaLocation.South))));
+        Assertions.assertThat(layoutManager().getDeclaredPlaceholderIds())
+                .as("the low-level placer registers what it placed, whoever called it")
+                .contains(byListener);
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(
+                List.of(new PendingRegion(byWalk, "Position Manager", WorkingAreaLocation.East, 2000))));
+        Assertions.assertThat(layoutManager().getDeclaredPlaceholderIds())
+                .as("and so does the declaration route the walk uses")
+                .contains(byWalk);
+        //a declared id is reclaimable by a caller that names the declared set - which is what makes a reservation that
+        //never got its view cheap rather than permanent
+        final java.util.Set<String> planned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        final java.util.Set<String> owned = ILockCollectionFactory.getInstance(false).newLinkedSet();
+        owned.addAll(layoutManager().getDeclaredPlaceholderIds());
+        planned.addAll(before);   //whatever ANOTHER cell declared stays planned - this cell only claims its own
+        final Integer dropped = EventDispatchThreadUtil.invokeAndWait(
+                () -> Integer.valueOf(contentPane.pruneUnclaimedPlaceholders(planned, owned)));
+        Assertions.assertThat(dropped).as("both previews are the session's own, and an empty plan closes them")
+                .isEqualTo(Integer.valueOf(2));
+        Assertions.assertThat(contentPane.getOpenPlaceholderIds())
+                .as("nothing this cell declared is left standing")
+                .doesNotContain(byListener, byWalk);
     }
 
     /**

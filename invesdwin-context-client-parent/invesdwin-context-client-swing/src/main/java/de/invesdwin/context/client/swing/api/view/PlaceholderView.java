@@ -55,8 +55,9 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
     /**
      * The tab shows the human form of the id; the binding key stays the raw id, because that is what
-     * {@code ContentPane.showView} matches a restored or displaced placeholder against. Printing {@code pending:chart} in
-     * a tab is an implementation detail the user has nothing to act on.
+     * {@code ContentPane.showView} matches an arriving view against (the view's own {@code getId()} is the same string).
+     * Printing a composite id like {@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB} in a tab is an
+     * implementation detail the user has nothing to act on - hence the label.
      */
     @Override
     public String getTitle() {

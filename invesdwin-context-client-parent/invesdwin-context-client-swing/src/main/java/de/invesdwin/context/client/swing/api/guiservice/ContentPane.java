@@ -148,26 +148,28 @@ public class ContentPane {
     /**
      * Closes the placeholders THIS route declared and no longer plans, and answers how many went. The application's
      * registration pass calls it on every pass with both sets: {@code plannedIds} are the dockable ids it intends to
-     * open now, {@code declaredIds} every id it has ever placed a preview for. A configuration change (a strategy
-     * stopped, a chart hidden, a different connection set) leaves its preview standing in the frame, and one open
-     * placeholder makes every later save refuse ({@code PersistentLayoutManager.saveLayout}).
+     * open now, {@code ownedIds} every space the session may reclaim - the previews it declared itself, plus the slots
+     * the last restore pre-created (the library hands that set out because a walk is the only pass that runs after the
+     * registrations are known). A configuration change (a strategy stopped, a chart hidden, a different connection set)
+     * leaves its preview standing in the frame, and one open placeholder this session declared makes every later save
+     * refuse ({@code PersistentLayoutManager.saveLayout}).
      * <p>
-     * The provenance filter is not a nicety. A placeholder restored from a saved layout names a view this session has
-     * not registered yet, and at declaration time the pass cannot tell "not yet" from "never" - so closing everything
-     * unclaimed would throw away the arrangement the file recorded, which is the very thing the save guard protects.
-     * The walk's own leftovers are exactly the ids it declares, so it prunes those and only those; a slot it never made
-     * stays until a real view fills it.
+     * The provenance filter is not a nicety. A placeholder the walk declared is its own leftover and can be closed at
+     * any pass; a slot from the file may still be waiting for a view that has not registered, and at declaration time
+     * the pass cannot tell "not yet" from "never" - so closing everything unclaimed would throw away the arrangement
+     * the file recorded. That is why the caller adds the restore's slots only from a pass that has a plan, and why a
+     * space nobody owns stays until a real view fills it.
      * <p>
      * Either set missing refuses the whole call rather than purging: "I do not know my plan" and "I plan nothing" must
      * not have the same effect on somebody's frame. {@link #removeOpenPlaceholders()} stays the explicit verb for
      * closing every preview.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
-    public int pruneUnclaimedPlaceholders(final Set<String> plannedIds, final Set<String> declaredIds) {
-        if (plannedIds == null || declaredIds == null) {
-            LOG.warn("Not pruning placeholders: planned ids [%s], declared ids [%s] - a caller that cannot name both"
+    public int pruneUnclaimedPlaceholders(final Set<String> plannedIds, final Set<String> ownedIds) {
+        if (plannedIds == null || ownedIds == null) {
+            LOG.warn("Not pruning placeholders: planned ids [%s], owned ids [%s] - a caller that cannot name both"
                     + " must not clear the frame.", plannedIds != null ? "given" : "null",
-                    declaredIds != null ? "given" : "null");
+                    ownedIds != null ? "given" : "null");
             return 0;
         }
         int dropped = 0;
@@ -175,7 +177,7 @@ public class ContentPane {
             if (!(view instanceof PlaceholderView)) {
                 continue;
             }
-            if (!declaredIds.contains(view.getId())) {
+            if (!ownedIds.contains(view.getId())) {
                 //not this route's preview: it came from the file, or from another declaration route
                 continue;
             }
@@ -513,6 +515,17 @@ public class ContentPane {
                     class_id_visibleView.get(view.getClass()).put(view.getDockableUniqueId(), view);
                     id_visibleView.put(view.getDockableUniqueId(), view);
                     final IDockable dockable = view.getDockable();
+                    if (dockable instanceof ContentPaneDockable) {
+                        //The tab's text, glyph and hover text were stamped when the dockable was built - for the
+                        //placeholder that stood here. Adoption hands that SAME dockable to the arriving view, so the
+                        //stamp has to move with it: a filled space that still reads "Reserved for ..." advertises a
+                        //reservation the frame has already honoured, and nothing else in the session takes it back.
+                        ((ContentPaneDockable) dockable).restampChromeFrom(view);
+                    }
+                    //the marker the live witness needs: adoption and displacement look identical from the frame, and
+                    //only one of them keeps the neighbours' reserved spaces.
+                    LOG.info("Adopting the space reserved for [%s]: the arriving view keeps its split node, leaf and"
+                            + " tab position.", view.getId());
                     dockable.requestFocus();
                     returnView = view;
                 } else {

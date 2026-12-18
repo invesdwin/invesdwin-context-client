@@ -9,8 +9,9 @@ import de.invesdwin.context.client.swing.frame.content.IWorkingAreaLocation;
  * carry, so the view matches its own space by {@code getId()} and {@code AView.replaceView} adopts it - keeping the split
  * node, leaf and tab position the placeholder was given. Nothing in this contract is an invented name, and there is
  * nothing an application has to keep in step with a view's identity: the declaration is produced from the same static the
- * view itself uses for {@code getId()} (see {@code ChartView.idFor}, {@code PointsOfInterestView.idFor} and
- * {@code PositionManagerView.idFor} in the trading layer).
+ * view itself uses for {@code getId()}: the product copies are {@code ChartView.idFor} and
+ * {@code PointsOfInterestView.idFor} in invsdwin-trading, and {@code PositionManagerView.idFor} and
+ * {@code TradeAlertsView.idFor} in performancetrader.
  * <p>
  * {@code label} is presentation only - the word the tab and the hover text show - because a dockable id is an internal
  * composite ({@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB}). A null label falls back to the
