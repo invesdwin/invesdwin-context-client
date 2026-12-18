@@ -117,10 +117,6 @@ public class PersistentLayoutManager {
     private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
     private static final String VERSION_ATTRIBUTE_NAME = "version";
     /**
-     * The framework path a single dockable's placeholder element carries (CPlaceholderStrategy writes
-     * dock.single.&lt;encoded id&gt;).
-     */
-    /**
      * The retired spelling this library's own placeholder naming used before the id re-cut: {@code pending:<name>}
      * ids written by the old declared-key design. No build since can PRODUCE such an id - a dockable id begins with a
      * Java simple name (no colon) or the composite built from one, so a colon can only appear after a " - " segment -
@@ -132,6 +128,10 @@ public class PersistentLayoutManager {
      */
     private static final String RETIRED_PLACEHOLDER_PREFIX = "pending:";
 
+    /**
+     * The framework path a single dockable's placeholder element carries (CPlaceholderStrategy writes
+     * dock.single.&lt;encoded id&gt;).
+     */
     private static final String SINGLE_PLACEHOLDER_PREFIX = "dock.single.";
     private static final String PLACEHOLDER_ELEMENT_NAME = "placeholder";
 
