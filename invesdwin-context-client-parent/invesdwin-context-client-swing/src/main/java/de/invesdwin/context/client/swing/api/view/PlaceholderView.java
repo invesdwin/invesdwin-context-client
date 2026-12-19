@@ -21,11 +21,32 @@ import de.invesdwin.util.swing.HiDPI;
 @ThreadSafe
 public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
+    /**
+     * A tab is sized by its title, and a stack leaf between two tabs of 240-character titles collapses: measured on a
+     * colleague's live session 2026-12-19 01:1x, the east stack with two composite-id tabs rendered as an ~18 px sliver
+     * although the file recorded a 0.30 split. The tab shows at most this many characters, ellipsised; the full name
+     * stays in the body, the hover text and the tooltip. The count is a backstop, not a pixel bound: at 48 characters
+     * the text alone measured 291-311 px at Dialog 12 - with TAB_ICON_PX 16 plus tab chrome above the ~306 px
+     * 0.30-split east leaf - so the cap sits at 28 (about 180 px of text; the product views now hand their own short
+     * @Title/name words, e.g. "Order Details" / "Strategy Details", which stay far below it).
+     */
+    public static final int TAB_TITLE_MAX_CHARS = 28;
+
+    /**
+     * Beyond this many characters the body caption is html-wrapped instead of clipped at the panel edge. Measured at
+     * Dialog 12: the widest plain one-liner of 44 characters runs 528 px (44x'W') - over a narrow leaf - while a
+     * 24-character worst case stays under 300 px.
+     */
+    public static final int BODY_WRAP_CHARS = 24;
+
     private static final String CAPTION_TEXT = "waiting for this view";
     private static final int BORDER_PX = 12;
     private static final int PAD_PX = 14;
     private static final int GAP_PX = 6;
     private static final float MIN_CAPTION_FONT_PX = 9f;
+
+    /** The wrap width for the body caption, in pixels of the panel's centred column. */
+    private static final int BODY_WRAP_PX = 320;
     private static final int GLYPH_PX = 28;
     private static final int TAB_ICON_PX = 16;
     private static final float GLYPH_ALPHA = 0.3F;
@@ -69,7 +90,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         }
         label = newLabel;
         if (nameLabel != null) {
-            nameLabel.setText(displayName());
+            nameLabel.setText(bodyText(displayName()));
         }
         if (spacePanel != null) {
             //the same sentence the tab tooltip carries, recomputed from the new label
@@ -86,7 +107,36 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
      */
     @Override
     public String getTitle() {
-        return displayName();
+        return capForTab(displayName());
+    }
+
+    /**
+     * The tab-safe form of a display name: {@link #TAB_TITLE_MAX_CHARS} at most, ellipsised. Public because that
+     * transformation is exactly what a cell has to pin, and the cells live in another package.
+     */
+    public static String capForTab(final String name) {
+        if (name == null || name.length() <= TAB_TITLE_MAX_CHARS) {
+            return name;
+        }
+        return name.substring(0, TAB_TITLE_MAX_CHARS - 1) + "\u2026";
+    }
+
+    /**
+     * The body form of a display name: plain text when short, an html-wrapped block when longer - a clipped
+     * 247-character composite id in a 1000-px panel reads as a defect, wrapped it reads as a fact. The wrap width is
+     * the html {@code width} attribute, measured to be exactly 320 px at Swing's font scale: the CSS form
+     * {@code style='width: 320px'} rendered 416 px - over a narrow leaf. Public for the same reason as
+     * {@link #capForTab}.
+     */
+    public static String bodyText(final String name) {
+        if (name == null || name.length() <= BODY_WRAP_CHARS) {
+            return name;
+        }
+        return "<html><body width='" + BODY_WRAP_PX + "'>" + escapeHtml(name) + "</body></html>";
+    }
+
+    private static String escapeHtml(final String name) {
+        return name.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     @Override
@@ -123,7 +173,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 BorderFactory.createLineBorder(UIManager.getColor("controlShadow")),
                 BorderFactory.createEmptyBorder(BORDER_PX, PAD_PX, BORDER_PX, PAD_PX)));
 
-        final JLabel title = new JLabel(displayName());
+        final JLabel title = new JLabel(bodyText(displayName()));
         nameLabel = title;
         title.setFocusable(false);
         title.setHorizontalAlignment(SwingConstants.CENTER);
@@ -196,8 +246,8 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         //line breaks inside HTML - measured live, the newlines simply vanished and the sentences ran into each other.
         //The panel tooltip goes through Components.setToolTipText, which does html-ify, so both surfaces get the
         //same text without either depending on markup here.
-        return "Reserved for [" + displayName() + "] - it opens as soon as that view is ready (placeholder id "
-                + placeholderId + ")";
+        return "Reserved for [" + escapeHtml(displayName()) + "] - it opens as soon as that view is ready (placeholder id "
+                + escapeHtml(placeholderId) + ")";
     }
 
     /**
