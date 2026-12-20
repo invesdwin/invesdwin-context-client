@@ -273,18 +273,16 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
      * Ctrl+S. Extracted from the key dispatcher so the choice of writer is reachable from a cell - the dispatcher is an
      * anonymous listener only the framework calls, so without this seam nothing pins which writer a hand save uses.
      * <p>
-     * It goes through the manager's one writer shape, exactly like the auto-save and the periodic pass do:
-     * that is the one writer that refuses to persist a skeleton while placeholders are still open and that leaves a log
-     * line either way. The version this replaces wrote the file itself and swallowed the failure in an empty catch, so
-     * "nothing happened" was indistinguishable from "saved" and a hand save during the early UI could persist the
-     * placeholders over the user's arrangement.
+     * It goes through the manager's one writer shape, exactly like the auto-save and the periodic pass do: it publishes
+     * atomically and leaves a log line either way. The version this replaces wrote the file itself and swallowed the
+     * failure in an empty catch, so "nothing happened" was indistinguishable from "saved".
      */
     public void handSaveLayout() {
         final PersistentLayoutManager layoutManager = GuiService.get().getPersistentLayoutManager();
         if (layoutManager != null) {
             //Deliberately no dialog here, unlike the menu verbs: Ctrl+S is reachable from a key handler that the
             //module's own cells drive, and a modal refusal turned the suite fork into a hang (measured 2026-12-16).
-            //The publish path already logs the refusal and its reason, which is what a hand save answers with.
+            //The publish path already logs a failure and its reason, which is what a hand save answers with.
             layoutManager.saveLayoutAtomically(PersistentLayoutManager.getLayoutFile(), "the hand save (Ctrl+S)");
         } else {
             Err.process(new IllegalStateException("Ctrl+S: this application has no PersistentLayoutManager - the"
@@ -293,8 +291,8 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
     }
 
     /**
-     * Returns the working area to an empty skeleton: every split node an earlier arrangement created is dropped, while
-     * the dockables themselves stay registered with the control.
+     * Returns the working area to an empty station tree: every split node an earlier arrangement created is dropped,
+     * while the dockables themselves stay registered with the control.
      * <p>
      * Without this, a reset re-places the views into the tree the previous arrangement left behind, and the framework
      * composes the new asks against those leftovers. Measured on this box at a 1600x900 frame: centre, east and south

@@ -24,7 +24,7 @@ public class FrameVisibilityDecisionTest {
     @Test
     public void theEarlyFlagWinsWhicheverWayHideOnStartupReads() {
         Assertions.assertThat(RichApplicationStartupHook.frameVisibilityFor(true, true))
-                .as("an application that asks for the skeleton on screen gets it even though it also hides on startup")
+                .as("an application that asks for the frame on screen gets it even though it also hides on startup")
                 .isSameAs(FrameVisibility.DURING_STARTUP);
         Assertions.assertThat(RichApplicationStartupHook.frameVisibilityFor(true, false))
                 .isSameAs(FrameVisibility.DURING_STARTUP);
@@ -33,7 +33,7 @@ public class FrameVisibilityDecisionTest {
     @Test
     public void theOldTwoAnswersStillApplyWithoutTheEarlyFlag() {
         Assertions.assertThat(RichApplicationStartupHook.frameVisibilityFor(false, false))
-                .as("no early skeleton and no hide: shown after the startup hooks, as before this change")
+                .as("no early frame and no hide: shown after the startup hooks, as before this change")
                 .isSameAs(FrameVisibility.AFTER_STARTUP);
         Assertions.assertThat(RichApplicationStartupHook.frameVisibilityFor(false, true))
                 .as("hidden until a view opens it - the strategy-driven frame of the blocking design")

@@ -15,6 +15,7 @@ import de.invesdwin.context.client.swing.api.guiservice.ContentPane;
 import de.invesdwin.context.client.swing.api.guiservice.GuiService;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.view.AView;
+import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.test.FrameFixtureStub;
@@ -28,7 +29,7 @@ import jakarta.inject.Inject;
 
 /**
  * The production path of the BorderLayout-like region contract: real views opened through
- * {@code ContentPane.showView} with NO placeholder skeleton standing in for them. The arrival sequence is dynamic
+ * {@code ContentPane.showView} with no placeholder standing in for them. The arrival sequence is dynamic
  * since strategy initialisation stopped blocking, so the arrangement must be a value of the set of regions and views -
  * never of the order they happened to arrive in.
  * <p>
@@ -97,6 +98,17 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
     private void open(final List<Integer> order) throws Exception {
         for (final int index : order) {
             contentPane.showView(new IdKeepingTestModelView(IDS.get(index)), REGIONS.get(index), false);
+        }
+    }
+
+    private void assertNoPlaceholders() throws Exception {
+        for (final String id : IDS) {
+            final boolean[] slotOpen = new boolean[1];
+            EventDispatchThreadUtil.invokeAndWait(() -> {
+                slotOpen[0] = contentPane.findView(id) instanceof PlaceholderView;
+            });
+            Assertions.assertThat(Boolean.valueOf(slotOpen[0])).as("[" + id + "] is not standing as a placeholder")
+                    .isFalse();
         }
     }
 
@@ -176,8 +188,7 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
     public void viewsOpenedWithoutPlaceholdersGetTheSameBorderLayoutWhateverOrderTheyOpenIn() throws Exception {
         startFromAnEmptyStation();
         open(List.of(0, 1, 2, 3, 4));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("no placeholder stands in for any view")
-                .isEmpty();
+        assertNoPlaceholders();
         final Map<String, String> baseline = sizesOf(IDS.toArray(new String[0]));
         assertBorderLayoutRowAndStrip(baseline);
         assertCanonicalLeaves();
@@ -193,8 +204,7 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
             orderIndex++;
             startFromAnEmptyStation();
             open(order);
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("still no placeholder in order "
-                    + orderIndex).isEmpty();
+            assertNoPlaceholders();
             final Map<String, String> measured = sizesOf(IDS.toArray(new String[0]));
             assertBorderLayoutRowAndStrip(measured);
             assertCanonicalLeaves();
@@ -417,8 +427,7 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
                 refused = true;
             }
             Assertions.assertThat(refused).as("readXML failed on the broken structure").isTrue();
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("the failed file's slots left again")
-                    .isEmpty();
+            assertNoPlaceholders();
             Assertions.assertThat(contentPaneView.isProgrammedRegionLayout()).as("a failed restore leaves the"
                     + " programmed regions owning the arrangement").isTrue();
             //prove a later region arrival still composes rather than running incremental asks
