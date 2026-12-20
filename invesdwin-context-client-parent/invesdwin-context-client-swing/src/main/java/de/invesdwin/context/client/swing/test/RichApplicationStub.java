@@ -16,6 +16,7 @@ import de.invesdwin.context.client.swing.frame.app.DelegateRichApplication;
 import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContext;
 import de.invesdwin.context.test.stub.StubSupport;
+import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Named;
 
 @ThreadSafe
@@ -66,12 +67,20 @@ public class RichApplicationStub extends StubSupport {
         if (statusBar == null && mergedContext.isActive()) {
             statusBar = mergedContext.getBean(StatusBar.class);
         }
-        statusBar.reset();
-        statusBar = null;
         if (contentPane == null && mergedContext.isActive()) {
             contentPane = mergedContext.getBean(ContentPane.class);
         }
-        contentPane.reset();
+        final StatusBar statusBarToReset = statusBar;
+        final ContentPane contentPaneToReset = contentPane;
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> {
+                statusBarToReset.reset();
+                contentPaneToReset.reset();
+            });
+        } catch (final InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        statusBar = null;
         contentPane = null;
         if (mergedContext.isActive()) {
             for (final Task<?, ?> task : GuiService.get().getTaskService().getTasks()) {

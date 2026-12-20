@@ -9,9 +9,9 @@ import bibliothek.gui.dock.common.location.CWorkingAreaLocation;
  * A region of the working area - the BorderLayout-like contract an application places its views into.
  * <p>
  * Two ids name a region and both matter. {@code AbstractTreeLocation.east(double size, long nodeId)} names the split
- * NODE it creates, and the framework generates its own node ids from a clock (the reference {@code layout.xml} has
- * {@code 1707682215959} sitting next to the {@code 2} and {@code 4} that our old enum ordinals wrote), so these ids are
- * ours, in a band that generator does not use. The {@code leaf(..)} id names the space inside that node which the views
+ * NODE it creates, and the framework generates its own node ids from a clock (a framework-written saved layout carries
+ * ids such as {@code 1707682215959} sitting next to the {@code 2} and {@code 4} that our old enum ordinals wrote), so
+ * these ids are ours, in a band that generator does not use. The {@code leaf(..)} id names the space inside that node which the views
  * of one region share as tabs; without it a second view asked into the same region splits it again instead of joining
  * it, which is what starved the second view of a pair - measured on this box, two views asked as {@code south(0.25, 2)}
  * came out 182 px and 22 px tall, and the points-of-interest ask {@code east(0, 4)} gave its dockable 22 px of a

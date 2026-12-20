@@ -52,6 +52,12 @@ public class ContentPane {
     private de.invesdwin.context.client.swing.frame.content.ContentPaneView contentPaneView;
 
     /**
+     * Whether {@link #resetForLayoutReload()} is closing the content pane so a saved layout can load its own slots.
+     * Close listeners use this to distinguish a view replaced by a layout load from one the user closed deliberately.
+     */
+    private volatile boolean reloadingLayout;
+
+    /**
      * Throws an exception if the View has not been added yet.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
@@ -107,6 +113,30 @@ public class ContentPane {
     }
 
     /**
+     * Whether the current content pane reset is part of loading a saved layout. A close callback observed during this
+     * window must not record the close as a user decision: the layout replaces the view with its own slot and the
+     * fill pass may reopen the registered view.
+     */
+    public boolean isReloadingLayout() {
+        return reloadingLayout;
+    }
+
+    /**
+     * Clears every pre-existing view and placeholder before a saved layout is loaded: a layout brings its own slots and
+     * must not inherit the arrangement it replaces. The {@link #isReloadingLayout()} flag stays set while the close
+     * callbacks run so they can tell this replacement from a user close.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public void resetForLayoutReload() {
+        reloadingLayout = true;
+        try {
+            reset();
+        } finally {
+            reloadingLayout = false;
+        }
+    }
+
+    /**
      * Drops every placeholder still open in the content area and answers how many went. Called by the restore path when a
      * running session applies a layout: the file names slots for views that session may never open, so the fill pass
      * runs first and the slots it leaves unclaimed do not stay on screen. A start that has not seen its views yet keeps
@@ -139,15 +169,6 @@ public class ContentPane {
             }
         }
         return dropped;
-    }
-
-/**
-     * Whether anything is open in the content area - the condition the restore path reads to tell a running-session
-     * apply from a start.
-     */
-    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
-    public boolean hasOpenViews() {
-        return !id_visibleView.isEmpty();
     }
 
     /**
@@ -328,6 +349,7 @@ public class ContentPane {
         return null;
     }
 
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public <V extends AView<?, ?>> V showView(final V view, final IWorkingAreaLocation location) {
         return showView(view, location, true);
     }

@@ -12,6 +12,7 @@ import de.invesdwin.context.client.swing.test.FrameFixtureStub;
 import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
+import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Inject;
 
 @ThreadSafe
@@ -33,7 +34,7 @@ public class TestModelViewTest extends ATest {
     public void setUp() throws Exception {
         super.setUp();
         view = new TestModelView(new TestModel("Test Model"));
-        contentPane.showView(view, WorkingAreaLocation.Center);
+        EventDispatchThreadUtil.invokeAndWait(() -> contentPane.showView(view, WorkingAreaLocation.Center));
     }
 
     @Test

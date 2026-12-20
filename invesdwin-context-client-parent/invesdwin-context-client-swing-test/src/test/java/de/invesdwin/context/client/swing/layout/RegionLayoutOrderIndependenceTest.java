@@ -3,6 +3,7 @@ package de.invesdwin.context.client.swing.layout;
 import java.io.File;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 import javax.annotation.concurrent.NotThreadSafe;
 
@@ -96,9 +97,11 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
     }
 
     private void open(final List<Integer> order) throws Exception {
-        for (final int index : order) {
-            contentPane.showView(new IdKeepingTestModelView(IDS.get(index)), REGIONS.get(index), false);
-        }
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            for (final int index : order) {
+                contentPane.showView(new IdKeepingTestModelView(IDS.get(index)), REGIONS.get(index), false);
+            }
+        });
     }
 
     private void assertNoPlaceholders() throws Exception {
@@ -274,8 +277,9 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
             final Map<String, String> before = sizesOf(IDS.toArray(new String[0]));
             assertBorderLayoutRowAndStrip(before);
 
-            final AView<?, ?> lateView = contentPane.showView(new IdKeepingTestModelView("lateView"),
-                    WorkingAreaLocation.East, false);
+            final AView<?, ?> lateView = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<AView<?, ?>>) () -> contentPane.showView(new IdKeepingTestModelView("lateView"),
+                            WorkingAreaLocation.East, false));
             Assertions.assertThat(lateView).as("showView returns the opened view").isNotNull();
             Assertions.assertThat(contentPane.findView("lateView")).as("the late view stays open on the frame")
                     .isSameAs(lateView);
@@ -343,7 +347,9 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
                         + " baseline" + DockingTestMeasurements.describe(baseline) + " reset"
                         + DockingTestMeasurements.describe(reset)).isEqualTo(size(baseline, id));
             }
-            contentPane.showView(new IdKeepingTestModelView("afterReset"), WorkingAreaLocation.East, false);
+            EventDispatchThreadUtil.invokeAndWait(
+                    () -> contentPane.showView(new IdKeepingTestModelView("afterReset"), WorkingAreaLocation.East,
+                            false));
             Assertions.assertThat(contentPane.findView("afterReset")).as("a region arrival after Reset opens")
                     .isNotNull();
             final Map<String, String> after = sizesOf(IDS.toArray(new String[0]));
@@ -381,8 +387,9 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
         Assertions.assertThat(size(moved, "chart")).as("the moved divider changed the row widths"
                 + DockingTestMeasurements.describe(moved)).isNotEqualTo(size(baseline, "chart"));
 
-        final AView<?, ?> lateNorth = contentPane.showView(new IdKeepingTestModelView("lateNorth"),
-                WorkingAreaLocation.North, false);
+        final AView<?, ?> lateNorth = EventDispatchThreadUtil.invokeAndWait(
+                (Callable<AView<?, ?>>) () -> contentPane.showView(new IdKeepingTestModelView("lateNorth"),
+                        WorkingAreaLocation.North, false));
         Assertions.assertThat(lateNorth).as("the new North view opened").isNotNull();
         Assertions.assertThat(contentPane.findView("lateNorth")).as("on the frame").isSameAs(lateNorth);
         final Map<String, String> after = sizesOf(IDS.toArray(new String[0]));
@@ -431,8 +438,9 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
             Assertions.assertThat(contentPaneView.isProgrammedRegionLayout()).as("a failed restore leaves the"
                     + " programmed regions owning the arrangement").isTrue();
             //prove a later region arrival still composes rather than running incremental asks
-            final AView<?, ?> afterFailed = contentPane.showView(new IdKeepingTestModelView("afterFailed"),
-                    WorkingAreaLocation.East, false);
+            final AView<?, ?> afterFailed = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<AView<?, ?>>) () -> contentPane.showView(new IdKeepingTestModelView("afterFailed"),
+                            WorkingAreaLocation.East, false));
             Assertions.assertThat(afterFailed).as("a region view still opens after the failed restore").isNotNull();
             Assertions.assertThat(DockingTestMeasurements.leafGroups(contentPaneView.getWorkingArea().getStation()))
                     .as("the area was composed by the programmed regions").hasSize(1)

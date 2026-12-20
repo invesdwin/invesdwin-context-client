@@ -4,9 +4,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.Callable;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -31,7 +29,6 @@ import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
 import de.invesdwin.util.lang.Files;
-import de.invesdwin.util.time.date.millis.FDateMillis;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Inject;
 
@@ -42,8 +39,8 @@ import jakarta.inject.Inject;
  * it and asking for its location again.
  * <p>
  * A restored slot is never a half-built preview: it is the arrangement the user saved, so it never blocks a save. A
- * running session that applies a layout drops the slots its fill pass did not claim, while a start keeps them until the
- * views arrive. The composer owns every fresh start, so the only placeholders in production are the ones a file named.
+ * load closes every pre-existing view and placeholder first and keeps the file's own slots until their views arrive;
+ * the composer owns every fresh start, so the only placeholders in production are the ones a file named.
  */
 @NotThreadSafe
 public class RestoredPlaceholderTest extends ATest {
@@ -119,12 +116,14 @@ public class RestoredPlaceholderTest extends ATest {
         return contentPane.findView(id);
     }
 
-    private void showAppViews() {
-        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
-        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
-        contentPane.showView(new IdKeepingTestModelView("strategyDetails"), WorkingAreaLocation.East, false);
-        contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
-        contentPane.showView(new IdKeepingTestModelView("alerts"), WorkingAreaLocation.South, false);
+    private void showAppViews() throws Exception {
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
+            contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
+            contentPane.showView(new IdKeepingTestModelView("strategyDetails"), WorkingAreaLocation.East, false);
+            contentPane.showView(new IdKeepingTestModelView("positionManager"), WorkingAreaLocation.South, false);
+            contentPane.showView(new IdKeepingTestModelView("alerts"), WorkingAreaLocation.South, false);
+        });
     }
 
     private void assertSlotOpen(final String id) throws Exception {
@@ -169,80 +168,6 @@ public class RestoredPlaceholderTest extends ATest {
     }
 
     /**
-     * A running-session cleanup waits off the EDT for its fill passes. If a second layout is restored while that wait
-     * is in progress, the stale cleanup must not drain the newer restore's slots: the generation it was armed for is
-     * no longer current. Without this guard the first apply's coordinator drops the second restore's slots, which a
-     * start is supposed to keep for its arriving views.
-     */
-    @Test
-    public void aSecondRestoreIsNotDrainedByTheFirstRestoresLateCleanup() throws Exception {
-        startFromAnEmptyStation();
-        showAppViews();
-        final File first = File.createTempFile("client-swing-restore-first", ".xml");
-        Assertions.assertThat(Boolean.valueOf(first.delete())).isTrue();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(first));
-
-        startFromAnEmptyStation();
-        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
-        contentPane.showView(new IdKeepingTestModelView("orderDetails"), WorkingAreaLocation.East, false);
-        final File second = File.createTempFile("client-swing-restore-second", ".xml");
-        Assertions.assertThat(Boolean.valueOf(second.delete())).isTrue();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(second));
-
-        startFromAnEmptyStation();
-        contentPane.showView(new IdKeepingTestModelView("chart"), WorkingAreaLocation.Center, false);
-
-        final CountDownLatch entered = new CountDownLatch(1);
-        final CountDownLatch release = new CountDownLatch(1);
-        final AtomicBoolean blockFirstPass = new AtomicBoolean(true);
-        layoutManager().addLayoutAppliedListener(() -> {
-            if (blockFirstPass.getAndSet(false)) {
-                entered.countDown();
-                try {
-                    release.await(5, TimeUnit.SECONDS);
-                } catch (final InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                }
-            }
-        });
-        try {
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(first));
-            Assertions.assertThat(Boolean.valueOf(entered.await(5, TimeUnit.SECONDS)))
-                    .as("the first apply's fill pass is held so its cleanup cannot finish yet").isTrue();
-
-            //a second layout is restored while the first apply's cleanup waits: this is a start, so its slots must stay
-            startFromAnEmptyStation();
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(second));
-            assertSlotOpen("chart");
-            assertSlotOpen("orderDetails");
-
-            release.countDown();
-            final long deadline = FDateMillis.nowMillis() + 5000L;
-            boolean alive = true;
-            while (alive && FDateMillis.nowMillis() < deadline) {
-                alive = false;
-                for (final Thread thread : Thread.getAllStackTraces().keySet()) {
-                    if ("layout-apply-drop".equals(thread.getName()) && thread.isAlive()) {
-                        alive = true;
-                        break;
-                    }
-                }
-                if (alive) {
-                    Thread.sleep(20);
-                }
-            }
-            Assertions.assertThat(Boolean.valueOf(alive)).as("the stale cleanup coordinator finished").isFalse();
-            //its late EDT cleanup ran and saw the newer restore generation: the newer slots are still standing
-            assertSlotOpen("chart");
-            assertSlotOpen("orderDetails");
-        } finally {
-            release.countDown();
-            Files.deleteQuietly(first);
-            Files.deleteQuietly(second);
-        }
-    }
-
-    /**
      * A view arrives under an id the file recorded and takes over that very slot: the placeholder's dockable object is
      * handed over intact - split node, leaf and tab position with it - and the slot's chrome becomes the arriving view's.
      * The sibling slot the file also recorded stays standing for its own view.
@@ -252,8 +177,10 @@ public class RestoredPlaceholderTest extends ATest {
         startFromAnEmptyStation();
         final String mine = IdDeclaredAheadTestModelView.idFor("model:pm");
         final String sibling = IdDeclaredAheadTestModelView.idFor("model:alerts");
-        contentPane.showView(new IdDeclaredAheadTestModelView("model:pm"), WorkingAreaLocation.South, false);
-        contentPane.showView(new IdDeclaredAheadTestModelView("model:alerts"), WorkingAreaLocation.South, false);
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            contentPane.showView(new IdDeclaredAheadTestModelView("model:pm"), WorkingAreaLocation.South, false);
+            contentPane.showView(new IdDeclaredAheadTestModelView("model:alerts"), WorkingAreaLocation.South, false);
+        });
 
         final File layoutFile = File.createTempFile("client-swing-restore-adopt", ".xml");
         Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
@@ -279,7 +206,7 @@ public class RestoredPlaceholderTest extends ATest {
                     .as("the placeholder stamps its own quiet glyph").isTrue();
 
             final IdDeclaredAheadTestModelView arriving = new IdDeclaredAheadTestModelView("model:pm");
-            contentPane.showView(arriving, WorkingAreaLocation.South, false);
+            EventDispatchThreadUtil.invokeAndWait(() -> contentPane.showView(arriving, WorkingAreaLocation.South, false));
 
             Assertions.assertThat(Boolean.valueOf(contentPane.containsView(arriving))).as("the view is open").isTrue();
             Assertions.assertThat(view(mine))
@@ -340,7 +267,9 @@ public class RestoredPlaceholderTest extends ATest {
             startFromAnEmptyStation();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
 
-            contentPane.showView(new IdKeepingTestModelView("stranger"), WorkingAreaLocation.East, false);
+            EventDispatchThreadUtil.invokeAndWait(
+                    () -> contentPane.showView(new IdKeepingTestModelView("stranger"), WorkingAreaLocation.East,
+                            false));
             Assertions.assertThat(view("stranger")).as("the unmatched view opened").isNotNull();
             Assertions.assertThat(Boolean.valueOf(view("stranger") instanceof PlaceholderView))
                     .as("it is a real view, not a slot").isFalse();
@@ -461,10 +390,12 @@ public class RestoredPlaceholderTest extends ATest {
     @Test
     public void aViewTheUserClosedKeepsItsSlotInTheSavedFile() throws Exception {
         startFromAnEmptyStation();
-        final TestModelView kept = contentPane.showView(new IdKeepingTestModelView("chart"),
-                WorkingAreaLocation.Center, false);
-        final TestModelView closed = contentPane.showView(new IdKeepingTestModelView("orderDetails"),
-                WorkingAreaLocation.East, false);
+        final TestModelView kept = EventDispatchThreadUtil.invokeAndWait(
+                (Callable<TestModelView>) () -> contentPane.showView(new IdKeepingTestModelView("chart"),
+                        WorkingAreaLocation.Center, false));
+        final TestModelView closed = EventDispatchThreadUtil.invokeAndWait(
+                (Callable<TestModelView>) () -> contentPane.showView(new IdKeepingTestModelView("orderDetails"),
+                        WorkingAreaLocation.East, false));
         Assertions.assertThat(kept).as("centre view placed").isNotNull();
         Assertions.assertThat(closed).as("east view placed").isNotNull();
         EventDispatchThreadUtil.invokeAndWait(() -> contentPane.removeView(closed));
@@ -663,65 +594,14 @@ public class RestoredPlaceholderTest extends ATest {
 
         //once the region holds the real view that owns this slot, the question must answer no: a second registration has
         //no restored slot to fill, and opening on this rule must not turn into opening on every registration forever
-        contentPane.showView(new IdKeepingTestModelView(planned), WorkingAreaLocation.East, false);
+        EventDispatchThreadUtil.invokeAndWait(
+                () -> contentPane.showView(new IdKeepingTestModelView(planned), WorkingAreaLocation.East, false));
         Assertions.assertThat(Boolean.valueOf(view(planned) instanceof PlaceholderView))
                 .as("the real view adopted the slot").isFalse();
         Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor("somethingElse", WorkingAreaLocation.East)))
                 .as("no placeholder left in that region").isFalse();
         Assertions.assertThat(Boolean.valueOf(contentPane.hasPlaceholderFor(planned, WorkingAreaLocation.East)))
                 .as("not even for the filled id").isFalse();
-    }
-
-    /**
-     * The retired-spelling migration, end to end. {@code pending:…} ids were written by this library's old placeholder
-     * naming; no build since can produce one, so a slot in that spelling can never be claimed. {@code restoreLayout}
-     * forgets those records before the framework reads them: the next ordinary save drops them, and the store file
-     * itself is never rewritten off the save path. The seed is injected into a framework-written file (production shape:
-     * the current session never saw the ghost). The keeper id pins the scoping: a real composite whose colon sits
-     * mid-id keeps everything untouched.
-     */
-    @Test
-    public void aRetiredSpellingGhostIsForgottenAndNeverComesBack() throws Exception {
-        startFromAnEmptyStation();
-        showAppViews();
-        final File seeded = File.createTempFile("client-swing-retired-seed", ".xml");
-        Assertions.assertThat(Boolean.valueOf(seeded.delete())).isTrue();
-        final File again = File.createTempFile("client-swing-retired-after", ".xml");
-        Assertions.assertThat(Boolean.valueOf(again.delete())).isTrue();
-        try {
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(seeded));
-            final StringBuilder edited = new StringBuilder(Files.readFileToString(seeded));
-            final int at = edited.indexOf("<children>");
-            Assertions.assertThat(Boolean.valueOf(at >= 0)).as("the framework's own file has a children block").isTrue();
-            edited.insert(at + "<children>".length(),
-                    "\n\t\t\t\t\t\t<child key=\"single pending:ghost\" location=\"true\" root=\"ContentPaneView\">"
-                            + "\n\t\t\t\t\t\t\t<location>\n\t\t\t\t\t\t\t\t<property factory=\"SplitDockPlaceholderProperty\">"
-                            + "\n\t\t\t\t\t\t\t\t\t<placeholder>dock.single.pending\\:ghost</placeholder>\n\t\t\t\t\t\t\t\t\t<backup-path>"
-                            + "\n\t\t\t\t\t\t\t\t\t\t<node id=\"90001\" location=\"TOP\" size=\"0.7\"/>"
-                            + "\n\t\t\t\t\t\t\t\t\t\t<node id=\"90002\" location=\"LEFT\" size=\"0.7\"/>"
-                            + "\n\t\t\t\t\t\t\t\t\t\t<leaf id=\"90003\"/>\n\t\t\t\t\t\t\t\t\t</backup-path>"
-                            + "\n\t\t\t\t\t\t\t\t</property>\n\t\t\t\t\t\t\t</location>\n\t\t\t\t\t\t</child>");
-            Assertions.assertThat(Boolean.valueOf(Files.writeStringToFileIfDifferent(seeded, edited.toString())))
-                    .as("the ghost generation is injected into the framework's own file").isTrue();
-            Assertions.assertThat(Files.readFileToString(seeded))
-                    .contains("single pending:ghost", "dock.single.pending\\:ghost");
-
-            startFromAnEmptyStation();
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(seeded));
-            Assertions.assertThat(Boolean.valueOf(view("pending:ghost") instanceof PlaceholderView))
-                    .as("the ghost is never pre-created as a slot for this session").isFalse();
-            assertSlotOpen("chart");
-
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(again));
-            final String outXml = Files.readFileToString(again);
-            Assertions.assertThat(outXml).as("the framework never acquired the record, so the next save cannot re-emit it")
-                    .doesNotContain("pending:ghost", "pending\\:ghost", "single pending:");
-            Assertions.assertThat(outXml).as("the session's real ids still round trip")
-                    .contains("chart", "positionManager", "alerts");
-        } finally {
-            Files.deleteQuietly(seeded);
-            Files.deleteQuietly(again);
-        }
     }
 
     @Test
