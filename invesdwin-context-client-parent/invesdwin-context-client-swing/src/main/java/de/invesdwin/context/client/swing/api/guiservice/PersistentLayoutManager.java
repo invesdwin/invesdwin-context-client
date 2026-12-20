@@ -41,6 +41,7 @@ import de.invesdwin.context.client.swing.api.view.PlaceholderView;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
+import de.invesdwin.context.client.swing.frame.content.WorkingAreaRegionLayout;
 import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
@@ -697,6 +698,90 @@ public class PersistentLayoutManager {
      * fill pass did not claim (below) - because an open placeholder THIS SESSION declared blocks every later save.
      */
     public boolean restoreLayout(final File layoutFile) {
+        final RestorePlan plan = planRestore(layoutFile);
+        if (plan == null) {
+            return false;
+        }
+        final boolean runningSession = contentPane.hasOpenViews();
+        //a saved arrangement becomes the user's layout below: from here on region arrivals must not re-compose the
+        //programmed tree over it. The placeholders shown below are created at Centre, so composing them would group
+        //the saved slots as centre tabs; the flag also covers any region view arriving before readXML has installed
+        //the saved tree.
+        contentPaneView.setProgrammedRegionLayout(false);
+        boolean restored = false;
+        try {
+            showRestorePlaceholders(plan.placeholders);
+            //the provenance the prune needs: these slots are the file's, not this route's, but the walk is the only pass
+            //that runs late enough to know which of them this session will never fill
+            restoredPlaceholderIds = plan.placeholders;
+            //a view that has not arrived yet keeps its slot in the tree instead of having it purged, so the real view can
+            //still take the region the file recorded for it
+            contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
+            contentPaneView.getControl().readXML(plan.effectiveFile(layoutFile));
+            //the saved arrangement is installed: from here on the file owns the layout, never the programmed composer
+            restored = true;
+            completeRestore(layoutFile, plan, runningSession);
+            return true;
+        } catch (final IOException e) {
+            //the framework has already torn the running layout down at this point, so silence here means an empty UI
+            //with no hint how it got that way
+            Err.process(e);
+            return false;
+        } finally {
+            if (!restored) {
+                dropFailedRestorePlaceholders(plan.placeholders);
+            }
+            if (plan.migratedFile != null) {
+                Files.deleteQuietly(plan.migratedFile);
+            }
+        }
+    }
+
+    private void showRestorePlaceholders(final Set<String> placeholders) {
+        for (final String placeholder : placeholders) {
+            final PlaceholderView placeholderView = new PlaceholderView(placeholder);
+            contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
+        }
+    }
+
+    private void completeRestore(final File layoutFile, final RestorePlan plan, final boolean runningSession) {
+        LOG.info("Layout restored from [%s]: [%s] slot(s) named by the file, each put in as a placeholder first - a"
+                + " view that is already open keeps its place, and while a placeholder stays open this session's"
+                + " arrangement is not saved. Forgotten as unclaimable: [%s] record(s) in the retired placeholder"
+                + " spelling.", layoutFile.getAbsolutePath(), Integer.valueOf(plan.placeholders.size()),
+                Integer.valueOf(plan.retiredCount));
+        notifyLayoutApplied();
+        if (runningSession) {
+            //The fill pass has had its chance: a placeholder still open at this point stands for a view this session
+            //will not open, and the pending-placeholder guard would then refuse every later save - the arrangement
+            //the user just applied would never reach disk. A start keeps its previews; a running session does not.
+            final int dropped = contentPane.removeOpenPlaceholders();
+            if (dropped > 0) {
+                LOG.info("Dropped [%s] placeholder(s) the restored file named for views this running session did not"
+                        + " open - one left open would block every later save of what is on screen now.",
+                        Integer.valueOf(dropped));
+            }
+        }
+    }
+
+    /**
+     * Nothing was restored: the programmed regions still own the arrangement (on IOException, on an unchecked failure
+     * of readXML and on any failure of the placeholder pass alike), and the slots this failed file named leave again -
+     * they would otherwise stand for views of a layout that was never applied.
+     */
+    private void dropFailedRestorePlaceholders(final Set<String> placeholders) {
+        contentPaneView.setProgrammedRegionLayout(true);
+        final int dropped = contentPane.removePlaceholders(placeholders);
+        if (dropped > 0) {
+            LOG.info("Dropped [%s] placeholder(s) the failed restore had put in.", Integer.valueOf(dropped));
+        }
+    }
+
+    /**
+     * Reads and validates the file part of restoreLayout: the version stamp, the placeholder ids the file names and the
+     * one-time retirement migration (strip world records from the document) with its retired count.
+     */
+    private static RestorePlan planRestore(final File layoutFile) {
         final int stampedVersion = readVersionStamp(layoutFile);
         //a file without a stamp comes from a build before the region model was versioned - its split node ids live in
         //the same integer space the framework now uses for its own generated nodes, so applying it under the current
@@ -705,13 +790,13 @@ public class PersistentLayoutManager {
             LOG.info("Ignoring layout [%s]: it is stamped version [%s] (0 means written before versioning existed),"
                     + " this build is version [%s] - placing views in their programmed regions instead. Use Reset"
                     + " Layout to discard the file.", layoutFile.getAbsolutePath(), stampedVersion, LAYOUT_VERSION);
-            return false;
+            return null;
         }
         final Set<String> placeholders = extractPlaceholders(layoutFile);
         if (placeholders.isEmpty()) {
             //nothing named in the file: applying it would only tear the running layout down
             LOG.info("Ignoring layout [%s]: it names no dockable to restore.", layoutFile.getAbsolutePath());
-            return false;
+            return null;
         }
 
         //one-time migration of this library's own retired spelling - see RETIRED_PLACEHOLDER_PREFIX for why these
@@ -730,58 +815,28 @@ public class PersistentLayoutManager {
                 LOG.info("Ignoring layout [%s]: after forgetting [%s] record(s) in the retired placeholder spelling, it"
                         + " names no dockable this build could ever bind.", layoutFile.getAbsolutePath(),
                         Integer.valueOf(retired.size()));
-                return false;
+                return null;
             }
             migratedFile = stripRetiredRecords(layoutFile, retired);
         }
-
-        //whether this is a start that has not seen its views yet, or a running session putting a saved arrangement
-        //back over the one on screen. The two need different treatment of a slot the file names but nothing fills.
-        final boolean runningSession = contentPane.hasOpenViews();
-        for (final String placeholder : placeholders) {
-            final PlaceholderView placeholderView = new PlaceholderView(placeholder);
-            contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
-        }
-        //the provenance the prune needs: these slots are the file's, not this route's, but the walk is the only pass
-        //that runs late enough to know which of them this session will never fill
-        restoredPlaceholderIds = placeholders;
-
-        //a view that has not arrived yet keeps its slot in the tree instead of having it purged, so the real view can
-        //still take the region the file recorded for it
-        contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
-
-        try {
-            contentPaneView.getControl().readXML(migratedFile != null ? migratedFile : layoutFile);
-            LOG.info("Layout restored from [%s]: [%s] slot(s) named by the file, each put in as a placeholder first - a"
-                    + " view that is already open keeps its place, and while a placeholder stays open this session's"
-                    + " arrangement is not saved. Forgotten as unclaimable: [%s] record(s) in the retired placeholder"
-                    + " spelling.", layoutFile.getAbsolutePath(), Integer.valueOf(placeholders.size()),
-                    Integer.valueOf(retired.size()));
-            notifyLayoutApplied();
-            if (runningSession) {
-                //The fill pass has had its chance: a placeholder still open at this point stands for a view this session
-                //will not open, and the pending-placeholder guard would then refuse every later save - the arrangement
-                //the user just applied would never reach disk. A start keeps its previews; a running session does not.
-                final int dropped = contentPane.removeOpenPlaceholders();
-                if (dropped > 0) {
-                    LOG.info("Dropped [%s] placeholder(s) the restored file named for views this running session did not"
-                            + " open - one left open would block every later save of what is on screen now.",
-                            Integer.valueOf(dropped));
-                }
-            }
-            return true;
-        } catch (final IOException e) {
-            //the framework has already torn the running layout down at this point, so silence here means an empty UI
-            //with no hint how it got that way
-            Err.process(e);
-            return false;
-        } finally {
-            if (migratedFile != null) {
-                Files.deleteQuietly(migratedFile);
-            }
-        }
+        return new RestorePlan(placeholders, migratedFile, retired.size());
     }
 
+    private static final class RestorePlan {
+        private final Set<String> placeholders;
+        private final File migratedFile;
+        private final int retiredCount;
+
+        private RestorePlan(final Set<String> placeholders, final File migratedFile, final int retiredCount) {
+            this.placeholders = placeholders;
+            this.migratedFile = migratedFile;
+            this.retiredCount = retiredCount;
+        }
+
+        private File effectiveFile(final File requested) {
+            return migratedFile != null ? migratedFile : requested;
+        }
+    }
 
     public synchronized void addLayoutAppliedListener(final Runnable listener) {
         layoutAppliedListeners.add(listener);
@@ -1005,7 +1060,11 @@ public class PersistentLayoutManager {
     public void resetLayout() {
         final File layoutFile = getLayoutFile();
         if (layoutFile == null) {
-            LOG.info("Not resetting any layout: this run has no storage directory to hold a layout file.");
+            //no file to delete, but the arrangement on screen is still reset to the programmed regions: a restore
+            //applied under another storage directory may have handed ownership to that file (ownership flag false)
+            resetToProgrammedRegions();
+            LOG.info("Layout reset to the programmed regions of this build (version [%s]); no saved layout file exists"
+                    + " to delete.", LAYOUT_VERSION);
             return;
         }
         resetLayout(layoutFile);
@@ -1039,8 +1098,20 @@ public class PersistentLayoutManager {
             LOG.info("Could not delete layout [%s] - it will be restored again on the next start.",
                     layoutFile.getAbsolutePath());
         }
-        contentPane.reapplyRegions();
+        resetToProgrammedRegions();
         LOG.info("Layout reset to the programmed regions of this build (version [%s]).", LAYOUT_VERSION);
+    }
+
+    /**
+     * Reset's contract: the programmed regions own the arrangement again, composed with their fixed RATIO defaults
+     * (any divider the user moved is discarded, unlike a re-composition on arrival). A working area holding a view
+     * outside the region contract falls back to ContentPane's deterministic single-ask re-apply.
+     */
+    private void resetToProgrammedRegions() {
+        contentPaneView.setProgrammedRegionLayout(true);
+        if (!WorkingAreaRegionLayout.composeDefaults(contentPaneView.getWorkingArea())) {
+            contentPane.reapplyRegions();
+        }
     }
 
     /**
