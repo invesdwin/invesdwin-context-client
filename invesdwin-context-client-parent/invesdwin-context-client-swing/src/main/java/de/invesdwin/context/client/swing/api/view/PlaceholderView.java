@@ -27,8 +27,8 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
      * although the file recorded a 0.30 split. The tab shows at most this many characters, ellipsised; the full name
      * stays in the body, the hover text and the tooltip. The count is a backstop, not a pixel bound: at 48 characters
      * the text alone measured 291-311 px at Dialog 12 - with TAB_ICON_PX 16 plus tab chrome above the ~306 px
-     * 0.30-split east leaf - so the cap sits at 28 (about 180 px of text; the product views now hand their own short
-     * @Title/name words, e.g. "Order Details" / "Strategy Details", which stay far below it).
+     * 0.30-split east leaf - so the cap sits at 28 (about 180 px of text; a restored slot reads its humanised id until
+     * the real view adopts it and carries its own short title).
      */
     public static final int TAB_TITLE_MAX_CHARS = 28;
 
@@ -52,51 +52,14 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     private static final float GLYPH_ALPHA = 0.3F;
 
     private final String placeholderId;
-    /**
-     * Presentation only. A placeholder id is a real dockable id, and those are often internal composites
-     * ({@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB}); the label is the word the tab and the
-     * hover text show instead. Null means "fall back to the humanised id" - which is all a restored layout can do,
-     * since the file names ids and carries no friendly word.
-     */
-    private volatile String label;
-    /**
-     * The two surfaces the label is drawn on, kept so a later declaration can restate them. Null until the space's
-     * component is built - {@code restateLabel} tolerates that, and the tab is re-stamped by the caller either way.
-     */
-    private volatile JLabel nameLabel;
-    private volatile JPanel spacePanel;
 
     public PlaceholderView(final String placeholderId) {
-        this(placeholderId, null);
-    }
-
-    public PlaceholderView(final String placeholderId, final String label) {
         this.placeholderId = placeholderId;
-        this.label = label;
     }
 
     @Override
     public String getId() {
         return placeholderId;
-    }
-
-    /**
-     * Give the space the friendly word a declaration knows and the layout file did not. False when nothing changed, so
-     * the caller can skip re-stamping the tab.
-     */
-    public boolean restateLabel(final String newLabel) {
-        if (newLabel == null || newLabel.equals(label)) {
-            return false;
-        }
-        label = newLabel;
-        if (nameLabel != null) {
-            nameLabel.setText(bodyText(displayName()));
-        }
-        if (spacePanel != null) {
-            //the same sentence the tab tooltip carries, recomputed from the new label
-            Components.setToolTipText(spacePanel, description(), false);
-        }
-        return true;
     }
 
     /**
@@ -162,7 +125,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     @Override
     protected JPanel initComponent() {
         final JPanel panel = new JPanel();
-        spacePanel = panel;
         //GridBagLayout with no weights: the grid itself is what gets centred, so the two labels stay adjacent and
         //land in the middle of the reserved space - a stacking layout puts them under the tab strip, and a centred
         //single-slot layout pulls them apart. No filler component, which the binding walker cannot handle.
@@ -174,7 +136,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 BorderFactory.createEmptyBorder(BORDER_PX, PAD_PX, BORDER_PX, PAD_PX)));
 
         final JLabel title = new JLabel(bodyText(displayName()));
-        nameLabel = title;
         title.setFocusable(false);
         title.setHorizontalAlignment(SwingConstants.CENTER);
         title.setForeground(UIManager.getColor("Label.foreground"));
@@ -252,9 +213,9 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
 
     /**
      * {@code orderDetails} becomes {@code Order Details}: {@code :}, {@code -}, {@code _}, {@code .} and a space are
-     * separators, and a camel-case boundary is a word. Only the fallback path uses it - a declaration with a label shows
-     * the label - so it is a legibility net, not an identity rule. Public because that transformation is exactly what a
-     * cell has to pin, and the cells live in another package.
+     * separators, and a camel-case boundary is a word. A restored layout records ids only, so this humanised form is
+     * the presentation every placeholder uses. Public because that transformation is exactly what a cell has to pin,
+     * and the cells live in another package.
      */
     public static String displayName(final String placeholderId) {
         final StringBuilder out = new StringBuilder(placeholderId.length() + 8);
@@ -280,6 +241,6 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     private String displayName() {
-        return label != null ? label : displayName(placeholderId);
+        return displayName(placeholderId);
     }
 }
