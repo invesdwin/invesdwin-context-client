@@ -26,9 +26,9 @@ import de.invesdwin.context.client.swing.test.FrameFixtureStub;
 import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
+import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.lang.Files;
-import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Inject;
 
 /**
@@ -1470,4 +1470,89 @@ public class PendingPlaceholderSkeletonTest extends ATest {
             Files.deleteQuietly(again);
         }
     }
+
+    @Test
+    public void aCompositeSizedLabelIsCappedForTheTabAndWrappedForTheBody() throws InterruptedException {
+        //measured 2026-12-19 01:1x on a colleague's live session: two east tabs carrying composite-id titles
+        //collapsed the stacked leaf to an ~18 px sliver although the file recorded a 0.30 split - a tab is
+        //sized by its title, so the tab caps and the body wraps instead of clipping.
+        final String composite = "TradingChartView - ChartViewImpl - Support Reverse ( FIVE MINS) - INV_PerformanceTraderInnerStrategy"
+                + " - AVirtualDelegateBroker[AVirtualDelegateBroker[IBTRADES_HistoricalVirtualRun_PT:TESIBIQ_1:DEFAULT]]";
+        final String humanised = PlaceholderView.displayName(composite);
+        Assertions.assertThat(humanised.length()).as("the probe string really is tab-collapsing").isGreaterThan(120);
+        Assertions.assertThat(PlaceholderView.capForTab(humanised))
+                .as("tab title bounded, with the ellipsis saying the rest exists")
+                .hasSize(PlaceholderView.TAB_TITLE_MAX_CHARS)
+                .endsWith("\u2026");
+        Assertions.assertThat(PlaceholderView.capForTab("Trade Alerts")).isEqualTo("Trade Alerts");
+        Assertions.assertThat(PlaceholderView.bodyText("Trade Alerts")).as("short names stay plain text")
+                .isEqualTo("Trade Alerts");
+        final String body = PlaceholderView.bodyText(humanised);
+        Assertions.assertThat(body).as("the full name stays readable in the body, not clipped at the panel edge")
+                .startsWith("<html").contains(humanised);
+        final PlaceholderView space = new PlaceholderView(composite, humanised);
+        Assertions.assertThat(space.getTitle()).isEqualTo(PlaceholderView.capForTab(humanised));
+        Assertions.assertThat(space.getDescription()).as("hover text keeps the whole id on purpose")
+                .contains(composite);
+        //the call site, not just the helper: the frame the placeholder builds must carry the wrapped label.
+        //AView.getComponent() builds through initComponent on the EDT; the label walk happens after.
+        final java.awt.Container panel = space.getComponent();
+        final java.util.List<javax.swing.JLabel> labels = new java.util.ArrayList<>();
+        final java.util.Deque<java.awt.Container> stack = new java.util.ArrayDeque<>();
+        stack.push(panel);
+        while (!stack.isEmpty()) {
+            final java.awt.Container cur = stack.pop();
+            for (final java.awt.Component child : cur.getComponents()) {
+                if (child instanceof java.awt.Container) {
+                    stack.push((java.awt.Container) child);
+                }
+                if (child instanceof javax.swing.JLabel) {
+                    labels.add((javax.swing.JLabel) child);
+                }
+            }
+        }
+        boolean wrappedBodyFound = false;
+        for (final javax.swing.JLabel label : labels) {
+            final String text = String.valueOf(label.getText());
+            if (text.startsWith("<html") && text.contains(humanised)) {
+                wrappedBodyFound = true;
+            }
+        }
+        Assertions.assertThat(wrappedBodyFound).as("the body label goes through bodyText, not the raw name").isTrue();
+
+        //the rendered bound: the html width attribute gives exactly 320 px (the CSS style form rendered 416 px)
+        int renderedWidth = -1;
+        for (final javax.swing.JLabel label : labels) {
+            final String text = String.valueOf(label.getText());
+            if (text.startsWith("<html") && text.contains(humanised)) {
+                renderedWidth = label.getPreferredSize().width;
+            }
+        }
+        Assertions.assertThat(renderedWidth).as("the wrapped body is bounded to its 320 px column")
+                .isGreaterThan(0).isLessThanOrEqualTo(340);
+        //html entities: tag-like < and & in a label/id are escaped before the markup wraps them
+        final String taggy = PlaceholderView.bodyText("x<y&zabcdefghijklmnopqrstuvwxyz0123456789");
+        Assertions.assertThat(taggy).as("escaped before wrapping").startsWith("<html")
+                .doesNotContain("<y").contains("x&lt;y&amp;z");
+        final PlaceholderView tags = new PlaceholderView("id<x>", "label&<tag>");
+        Assertions.assertThat(tags.getDescription()).as("the tooltip is html-ified downstream - escape at the source")
+                .doesNotContain("<tag>").contains("&lt;tag&gt;").contains("&amp;").doesNotContain("<x>");
+        //restateLabel re-renders the BODY through bodyText and the tooltip through description(), from the new name
+        final String renamed = "Position Manager View Position Manager INV Performance Trader Outer Strategy IBTRADES";
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            space.restateLabel(renamed);
+        });
+        boolean restatedBody = false;
+        for (final javax.swing.JLabel label : labels) {
+            final String text = String.valueOf(label.getText());
+            if (text.startsWith("<html") && text.contains(renamed)) {
+                restatedBody = true;
+            }
+        }
+        Assertions.assertThat(restatedBody).as("restateLabel rebuilds the body label through bodyText").isTrue();
+        Assertions.assertThat(space.getDescription()).as("the tooltip sentence is recomputed from the new label")
+                .contains(renamed);
+    }
+
+
 }
