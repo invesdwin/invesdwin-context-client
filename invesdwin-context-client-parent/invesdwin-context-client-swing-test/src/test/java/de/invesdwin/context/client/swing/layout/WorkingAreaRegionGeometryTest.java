@@ -20,17 +20,26 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import bibliothek.gui.dock.SplitDockStation;
+import bibliothek.gui.dock.SplitDockStation.Orientation;
 import bibliothek.gui.dock.common.CControl;
 import bibliothek.gui.dock.common.CGrid;
 import bibliothek.gui.dock.common.CWorkingArea;
+import bibliothek.gui.dock.common.DefaultSingleCDockable;
 import bibliothek.gui.dock.common.SingleCDockable;
+import bibliothek.gui.dock.common.location.CWorkingAreaLocation;
+import bibliothek.gui.dock.common.mode.ExtendedMode;
+import bibliothek.gui.dock.station.split.Node;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneDockable;
 import de.invesdwin.context.client.swing.frame.content.CustomTheme;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
+import de.invesdwin.context.client.swing.frame.content.WorkingAreaRegionLayout;
 import de.invesdwin.util.assertions.Assertions;
+import de.invesdwin.util.collections.Collections;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.collections.Arrays;
 import de.invesdwin.util.lang.Files;
+import de.invesdwin.util.math.Doubles;
 import de.invesdwin.util.math.Integers;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 
@@ -146,6 +155,10 @@ public class WorkingAreaRegionGeometryTest {
                 workingArea.add(dockable);
                 placement.region.setLocation(dockable, workingArea);
                 dockable.setVisible(true);
+                //the production wiring: ContentPaneView.addView composes the programmed regions after every region
+                //arrival, so the geometry below is the one a real first start gets, not a lucky ask order
+                Assertions.assertThat(WorkingAreaRegionLayout.compose(workingArea))
+                        .as("[" + placement.id + "] region composed").isTrue();
             }
         });
     }
@@ -168,12 +181,17 @@ public class WorkingAreaRegionGeometryTest {
 
     private static final class RegionBounds {
 
+        private final int x;
+        private final int y;
         private final int width;
         private final int height;
         private final int tabStripWidth;
         private final int tabStripHeight;
 
-        private RegionBounds(final int width, final int height, final int tabStripWidth, final int tabStripHeight) {
+        private RegionBounds(final int x, final int y, final int width, final int height, final int tabStripWidth,
+                final int tabStripHeight) {
+            this.x = x;
+            this.y = y;
             this.width = width;
             this.height = height;
             this.tabStripWidth = tabStripWidth;
@@ -186,17 +204,26 @@ public class WorkingAreaRegionGeometryTest {
                 return false;
             }
             final RegionBounds bounds = (RegionBounds) other;
-            return bounds.width == width && bounds.height == height;
+            return bounds.x == x && bounds.y == y && bounds.width == width && bounds.height == height;
         }
 
         @Override
         public int hashCode() {
-            return width * 31 + height;
+            return x * 31 + y * 31 + width * 7 + height;
+        }
+
+        private int boxWidth() {
+            return tabStripWidth > 0 ? tabStripWidth : width;
+        }
+
+        private int boxHeight() {
+            return tabStripHeight > 0 ? tabStripHeight : height;
         }
 
         @Override
         public String toString() {
-            return width + "x" + height + (tabStripWidth > 0 ? " tabs=" + tabStripWidth + "x" + tabStripHeight : "");
+            return "@" + x + "," + y + " " + width + "x" + height
+                    + (tabStripWidth > 0 ? " tabs=" + tabStripWidth + "x" + tabStripHeight : "");
         }
 
     }
@@ -208,12 +235,26 @@ public class WorkingAreaRegionGeometryTest {
             for (final SingleCDockable dockable : dockables) {
                 final Component content = ((ContentPaneDockable) dockable).getComponent();
                 final Component tabStrip = tabStripOf(content);
+                final int[] offset = absoluteOffset(content);
                 bounds.put(dockable.getUniqueId(),
-                        new RegionBounds(content.getWidth(), content.getHeight(),
+                        new RegionBounds(offset[0], offset[1], content.getWidth(), content.getHeight(),
                                 tabStrip == null ? 0 : tabStrip.getWidth(), tabStrip == null ? 0 : tabStrip.getHeight()));
             }
             return bounds;
         });
+    }
+
+    /** The component's absolute offset inside the window, walked from its parents without needing it to be showing. */
+    private static int[] absoluteOffset(final Component content) {
+        int x = 0;
+        int y = 0;
+        Component walk = content;
+        while (walk != null) {
+            x += walk.getX();
+            y += walk.getY();
+            walk = walk.getParent();
+        }
+        return new int[] { x, y };
     }
 
     /**
@@ -250,6 +291,8 @@ public class WorkingAreaRegionGeometryTest {
             }
             dockables.clear();
             contents.clear();
+            //an empty station: leftover split nodes from an earlier arrangement must never be measured as this one's
+            workingArea.deploy(new CGrid(control));
         });
         show(Arrays.asList(placements));
         return measure();
@@ -324,6 +367,9 @@ public class WorkingAreaRegionGeometryTest {
                 + describe(bounds)).isGreaterThanOrEqualTo(MIN_USABLE_REGION_WIDTH_PX);
         Assertions.assertThat(south.tabStripHeight).as("and a strip that is actually laid out" + describe(bounds))
                 .isPositive();
+        final List<List<String>> groups = DockingTestMeasurements.leafGroups((SplitDockStation) workingArea.getStation());
+        Assertions.assertThat(groups).as("two leaves: South's tabbed pair and the centre" + describe(bounds)).hasSize(2)
+                .contains(List.of("PositionManager", "TradeAlerts"), List.of("chart"));
     }
 
     @Test
@@ -343,6 +389,9 @@ public class WorkingAreaRegionGeometryTest {
                 .isEqualTo(bounds.get("POI-Orders"));
         Assertions.assertThat(bounds.get("chart")).as("the centre keeps its own space" + describe(bounds))
                 .isNotEqualTo(bounds.get("POI"));
+        final List<List<String>> groups = DockingTestMeasurements.leafGroups((SplitDockStation) workingArea.getStation());
+        Assertions.assertThat(groups).as("three leaves, each region's views tabbed together" + describe(bounds)).hasSize(3)
+                .contains(List.of("POI", "POI-Orders"), List.of("PositionManager", "TradeAlerts"), List.of("chart"));
     }
 
     /**
@@ -365,32 +414,76 @@ public class WorkingAreaRegionGeometryTest {
                 workingArea.add(dockable);
                 placement.region.setLocation(dockable, workingArea);
                 dockable.setVisible(true);
+                Assertions.assertThat(WorkingAreaRegionLayout.compose(workingArea)).isTrue();
                 dockable.requestFocus();
             }
         });
         final Map<String, RegionBounds> bounds = measure();
         Assertions.assertThat(bounds.get("TradeAlerts")).as("both views of South in one leaf" + describe(bounds))
                 .isEqualTo(bounds.get("PositionManager"));
+        Assertions.assertThat(DockingTestMeasurements.leafGroups((SplitDockStation) workingArea.getStation()))
+                .as("one shared South leaf" + describe(bounds)).hasSize(1)
+                .contains(List.of("PositionManager", "TradeAlerts"));
+    }
+
+    /**
+     * The BorderLayout-shaped geometry the programmed regions promise, asserted ABSOLUTELY rather than by comparing two
+     * orders for equality: an earlier version of this cell only demanded that two opening orders measured the same, so
+     * two equally collapsed orders (centre taking everything, sides 0 px tall) passed it. The centre is a column beside
+     * the east column in one row, and the south strip spans the full width under both.
+     */
+    private static void assertBorderLayoutRowAndStrip(final Map<String, RegionBounds> bounds) {
+        Assertions.assertThat(bounds).as("five region views measured" + describe(bounds)).hasSize(5);
+        final RegionBounds centre = bounds.get("chart");
+        final RegionBounds east = bounds.get("POI-Orders");
+        final RegionBounds south = bounds.get("PositionManager");
+        Assertions.assertThat(centre.height).as("centre and east share one row, so they are equally tall"
+                + describe(bounds)).isCloseTo(east.height, org.assertj.core.api.Assertions.within(1));
+        Assertions.assertThat(east.height).as("the east column is not a collapsed strip"
+                + describe(bounds)).isGreaterThanOrEqualTo(MIN_USABLE_REGION_HEIGHT_PX);
+        Assertions.assertThat(south.width).as("the south strip spans the whole row width"
+                + describe(bounds)).isGreaterThan(centre.width + east.width);
+        Assertions.assertThat(centre.width).as("the centre column is wider than the east column"
+                + describe(bounds)).isGreaterThan(east.width);
+        Assertions.assertThat(south.height).as("the south strip is shorter than the row above it"
+                + describe(bounds)).isLessThan(centre.height);
+        Assertions.assertThat(smallestWidth(bounds)).as("no region starved horizontally" + describe(bounds))
+                .isGreaterThanOrEqualTo(MIN_USABLE_REGION_WIDTH_PX);
+        Assertions.assertThat(smallestHeight(bounds)).as("no region starved vertically" + describe(bounds))
+                .isGreaterThanOrEqualTo(MIN_USABLE_REGION_HEIGHT_PX);
     }
 
     @Test
-    public void regionsDoNotDependOnTheOrderViewsOpenIn() throws Exception {
-        //non-blocking strategy initialisation made this order dynamic; it must not change the arrangement
-        final Map<String, RegionBounds> first = arrange(placed("PositionManager", WorkingAreaLocation.South),
-                placed("POI-Orders", WorkingAreaLocation.East), placed("chart", WorkingAreaLocation.Center),
-                placed("TradeAlerts", WorkingAreaLocation.South), placed("POI", WorkingAreaLocation.East));
-        final Map<String, RegionBounds> second = arrange(placed("POI", WorkingAreaLocation.East),
-                placed("TradeAlerts", WorkingAreaLocation.South), placed("chart", WorkingAreaLocation.Center),
-                placed("POI-Orders", WorkingAreaLocation.East),
-                placed("PositionManager", WorkingAreaLocation.South));
-        final List<String> firstIds = new ArrayList<>(first.keySet());
-        final List<String> secondIds = new ArrayList<>(second.keySet());
-        firstIds.sort(String::compareTo);
-        secondIds.sort(String::compareTo);
-        Assertions.assertThat(secondIds).as("same regions present" + describe(second)).isEqualTo(firstIds);
-        for (final String id : firstIds) {
-            Assertions.assertThat(second.get(id)).as("[" + id + "] must not depend on the opening order; first"
-                    + describe(first) + " second" + describe(second)).isEqualTo(first.get(id));
+    public void theProgrammedRegionsLandOnTheSameBorderLayoutWhateverOrderViewsOpenIn() throws Exception {
+        //non-blocking strategy initialisation made the creation order dynamic; the BorderLayout the regions promise
+        //must be a value of the set of views, not of the sequence they happened to arrive in
+        final Map<String, RegionBounds> baseline = arrange(placed("chart", WorkingAreaLocation.Center),
+                placed("POI-Orders", WorkingAreaLocation.East), placed("POI", WorkingAreaLocation.East),
+                placed("PositionManager", WorkingAreaLocation.South), placed("TradeAlerts", WorkingAreaLocation.South));
+        assertBorderLayoutRowAndStrip(baseline);
+        final List<List<Placement>> orders = Arrays.asList(
+                //views-first: the order that used to collapse the layout (sides asked before any centre exists)
+                Arrays.asList(placed("PositionManager", WorkingAreaLocation.South),
+                        placed("POI-Orders", WorkingAreaLocation.East), placed("TradeAlerts", WorkingAreaLocation.South),
+                        placed("POI", WorkingAreaLocation.East), placed("chart", WorkingAreaLocation.Center)),
+                //south/east interleaved, centre last
+                Arrays.asList(placed("POI", WorkingAreaLocation.East), placed("TradeAlerts", WorkingAreaLocation.South),
+                        placed("chart", WorkingAreaLocation.Center), placed("POI-Orders", WorkingAreaLocation.East),
+                        placed("PositionManager", WorkingAreaLocation.South)),
+                //centre inserted among the side asks, last region a side
+                Arrays.asList(placed("PositionManager", WorkingAreaLocation.South), placed("chart", WorkingAreaLocation.Center),
+                        placed("POI", WorkingAreaLocation.East), placed("TradeAlerts", WorkingAreaLocation.South),
+                        placed("POI-Orders", WorkingAreaLocation.East)));
+        int orderIndex = 0;
+        for (final List<Placement> order : orders) {
+            orderIndex++;
+            final Map<String, RegionBounds> measured = arrange(order.toArray(new Placement[0]));
+            assertBorderLayoutRowAndStrip(measured);
+            for (final String id : baseline.keySet()) {
+                Assertions.assertThat(measured.get(id)).as("[" + id + "] in order " + orderIndex
+                        + " must equal the centre-first baseline; baseline" + describe(baseline) + " order "
+                        + orderIndex + describe(measured)).isEqualTo(baseline.get(id));
+            }
         }
     }
 
@@ -448,6 +541,483 @@ public class WorkingAreaRegionGeometryTest {
         } finally {
             Files.deleteQuietly(layoutFile);
         }
+    }
+
+    /**
+     * All five regions pass through the generic composer too: the outer north/south strips and the west/centre/east row
+     * are a value of the region set, never of the order the views arrived in. The bounds are compared to the same
+     * centre-first baseline and must stay usable.
+     */
+    @Test
+    public void allFiveRegionsIgnoreTheOpeningOrderToo() throws Exception {
+        final Map<String, RegionBounds> baseline = arrange(placed("center", WorkingAreaLocation.Center),
+                placed("north", WorkingAreaLocation.North), placed("south", WorkingAreaLocation.South),
+                placed("west", WorkingAreaLocation.West), placed("east", WorkingAreaLocation.East));
+        Assertions.assertThat(smallestWidth(baseline)).as("no region starved horizontally" + describe(baseline))
+                .isGreaterThanOrEqualTo(MIN_USABLE_REGION_WIDTH_PX);
+        Assertions.assertThat(smallestHeight(baseline)).as("no region starved vertically" + describe(baseline))
+                .isGreaterThanOrEqualTo(MIN_USABLE_REGION_HEIGHT_PX);
+        final Map<String, RegionBounds> reversed = arrange(placed("east", WorkingAreaLocation.East),
+                placed("west", WorkingAreaLocation.West), placed("south", WorkingAreaLocation.South),
+                placed("north", WorkingAreaLocation.North), placed("center", WorkingAreaLocation.Center));
+        Assertions.assertThat(reversed.keySet()).as("same five regions present" + describe(reversed))
+                .isEqualTo(baseline.keySet());
+        for (final String id : baseline.keySet()) {
+            Assertions.assertThat(reversed.get(id)).as("[" + id + "] equals the baseline whatever the order;"
+                    + " baseline" + describe(baseline) + " reversed" + describe(reversed))
+                    .isEqualTo(baseline.get(id));
+        }
+    }
+
+    /**
+     * A working area holding a view outside the region contract (here a dockable placed with no region, as a plain
+     * {@code showView(view)} does) is left exactly as the framework placed it: {@code compose} refuses and deploys
+     * nothing, rather than dropping that view from the tree.
+     */
+    @Test
+    public void aWorkingAreaWithANonRegionViewIsLeftUntouched() throws Exception {
+        show(List.of(placed("chart", WorkingAreaLocation.Center)));
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            final JPanel panel = new JPanel();
+            panel.setName("loose");
+            final JScrollPane content = new JScrollPane(panel);
+            contents.put("loose", content);
+            final ContentPaneDockable loose = new ContentPaneDockable("loose", null, "loose", content, null);
+            dockables.add(loose);
+            workingArea.add(loose);
+            loose.setLocationsAsideFocused();
+            loose.setVisible(true);
+        });
+        final Map<String, RegionBounds> beforeAttempt = measure();
+        final boolean composed = EventDispatchThreadUtil.invokeAndWait(() -> WorkingAreaRegionLayout.compose(workingArea));
+        final Map<String, RegionBounds> afterAttempt = measure();
+        //the preservation assertions run BEFORE the refusal verdict so a mutant that drops the guard is caught on
+        //the thing it broke (the loose view would vanish), not only on the returned flag
+        Assertions.assertThat(afterAttempt.keySet()).as("the loose view is still on the station"
+                + describe(afterAttempt)).containsExactlyInAnyOrder("chart", "loose");
+        for (final String id : beforeAttempt.keySet()) {
+            Assertions.assertThat(afterAttempt.get(id)).as("[" + id + "] is untouched by the refused compose;"
+                    + " before" + describe(beforeAttempt) + " after" + describe(afterAttempt))
+                    .isEqualTo(beforeAttempt.get(id));
+        }
+        Assertions.assertThat(composed).as("a view outside the region contract refuses composition").isFalse();
+    }
+
+    private ContentPaneDockable dockable(final String id) {
+        for (final SingleCDockable candidate : dockables) {
+            if (candidate.getUniqueId().equals(id)) {
+                return (ContentPaneDockable) candidate;
+            }
+        }
+        throw new AssertionError("No dockable [" + id + "] on the fixture");
+    }
+
+    /** Adds ONE dockable to the station and composes, the production arrival path, without clearing what stands. */
+    private ContentPaneDockable showAdditional(final Placement placement) throws Exception {
+        return EventDispatchThreadUtil.invokeAndWait(() -> {
+            final JPanel panel = new JPanel();
+            panel.setName(placement.id);
+            final JScrollPane content = new JScrollPane(panel);
+            contents.put(placement.id, content);
+            final ContentPaneDockable dockable = new ContentPaneDockable(placement.id, null, placement.id, content,
+                    placement.region);
+            dockables.add(dockable);
+            workingArea.add(dockable);
+            placement.region.setLocation(dockable, workingArea);
+            dockable.setVisible(true);
+            Assertions.assertThat(WorkingAreaRegionLayout.compose(workingArea)).isTrue();
+            return dockable;
+        });
+    }
+
+    private static void assertNode(final SplitDockStation station, final long nodeId, final Orientation orientation,
+            final double divider) {
+        final Node node = DockingTestMeasurements.nodeById(station, nodeId);
+        Assertions.assertThat(node).as("split node [" + nodeId + "] exists").isNotNull();
+        Assertions.assertThat(node.getOrientation()).as("split node [" + nodeId + "] orientation")
+                .isEqualTo(orientation);
+        Assertions.assertThat(Doubles.abs(node.getDivider() - divider)).as("split node [" + nodeId + "] divider="
+                + node.getDivider() + " expected=" + divider).isLessThan(0.02);
+    }
+
+    private static void assertRatio(final double actual, final double expected, final String message) {
+        Assertions.assertThat(Doubles.abs(actual - expected) <= 0.03).as(message + " actual ratio=" + actual
+                + " expected=" + expected).isTrue();
+    }
+
+    /**
+     * One subset of the BorderLayout regions at a time: every branch of {@link WorkingAreaRegionLayout}'s tree builder
+     * (strips with and without the row, three columns, two columns without a centre, a single region) is measured for
+     * position, usable bounds, the exact node ids/orientations and the RATIO defaults - not passed by an equality of
+     * two arbitrary orders.
+     */
+    private void assertSubsetLayout(final WorkingAreaLocation... regions) throws Exception {
+        final List<Placement> placements = new ArrayList<>();
+        for (final WorkingAreaLocation region : regions) {
+            placements.add(placed(region.name(), region));
+        }
+        final Map<String, RegionBounds> bounds = arrange(placements.toArray(new Placement[0]));
+        Assertions.assertThat(bounds).as("one bound per region in " + Arrays.asList(regions))
+                .hasSize(regions.length);
+        assertUsableBounds(bounds);
+        final SplitDockStation station = (SplitDockStation) workingArea.getStation();
+        final int[] stationSize = DockingTestMeasurements.stationSize(station);
+        final int stationW = stationSize[0];
+        final int stationH = stationSize[1];
+        Assertions.assertThat(stationW).as("station width measured").isPositive();
+        Assertions.assertThat(stationH).as("station height measured").isPositive();
+        Assertions.assertThat(DockingTestMeasurements.leafGroups(station)).as("leaves for " + Arrays.asList(regions))
+                .hasSize(regions.length);
+        assertRowAlignmentAndPositions(bounds);
+        assertSubsetWidths(bounds, stationW);
+        assertSubsetHeights(bounds, stationH);
+        assertSubsetNodes(station, bounds);
+    }
+
+    private static void assertUsableBounds(final Map<String, RegionBounds> bounds) {
+        for (final RegionBounds measured : bounds.values()) {
+            Assertions.assertThat(measured.width).as("usable width " + measured)
+                    .isGreaterThanOrEqualTo(MIN_USABLE_REGION_WIDTH_PX);
+            Assertions.assertThat(measured.height).as("usable height " + measured)
+                    .isGreaterThanOrEqualTo(MIN_USABLE_REGION_HEIGHT_PX);
+        }
+    }
+
+    private static RegionBounds rowAnchor(final Map<String, RegionBounds> bounds) {
+        for (final String region : new String[] { "West", "Center", "East" }) {
+            final RegionBounds candidate = bounds.get(region);
+            if (candidate != null) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private static void assertRowAlignmentAndPositions(final Map<String, RegionBounds> bounds) {
+        final RegionBounds anchor = rowAnchor(bounds);
+        if (anchor == null) {
+            return;
+        }
+        for (final String region : new String[] { "West", "Center", "East" }) {
+            final RegionBounds candidate = bounds.get(region);
+            if (candidate != null) {
+                Assertions.assertThat(candidate.y).as("row members share one top edge " + candidate + " vs " + anchor)
+                        .isCloseTo(anchor.y, org.assertj.core.api.Assertions.within(1));
+                Assertions.assertThat(candidate.height).as("row members share one height " + candidate + " vs " + anchor)
+                        .isCloseTo(anchor.height, org.assertj.core.api.Assertions.within(1));
+            }
+        }
+        final RegionBounds west = bounds.get("West");
+        final RegionBounds center = bounds.get("Center");
+        final RegionBounds east = bounds.get("East");
+        if (west != null && center != null) {
+            Assertions.assertThat(west.x).as("west is left of centre").isLessThan(center.x);
+        }
+        if (center != null && east != null) {
+            Assertions.assertThat(center.x).as("centre is left of east").isLessThan(east.x);
+        }
+        if (west != null && east != null) {
+            Assertions.assertThat(west.x).as("west is left of east").isLessThan(east.x);
+        }
+    }
+
+    private static void assertSubsetWidths(final Map<String, RegionBounds> bounds, final int stationW) {
+        final RegionBounds west = bounds.get("West");
+        final RegionBounds center = bounds.get("Center");
+        final RegionBounds east = bounds.get("East");
+        final RegionBounds north = bounds.get("North");
+        final RegionBounds south = bounds.get("South");
+        if (north != null) {
+            Assertions.assertThat(north.width).as("north spans the full width")
+                    .isGreaterThanOrEqualTo(stationW - 16);
+        }
+        if (south != null) {
+            Assertions.assertThat(south.width).as("south spans the full width")
+                    .isGreaterThanOrEqualTo(stationW - 16);
+        }
+        if (center != null) {
+            final double westShare = west == null ? 0.0 : WorkingAreaLocation.RATIO_WEST;
+            final double eastShare = east == null ? 0.0 : WorkingAreaLocation.RATIO_EAST;
+            assertRatio(center.boxWidth() / (double) stationW, 1.0 - westShare - eastShare, "centre width share");
+            if (west != null) {
+                assertRatio(west.boxWidth() / (double) stationW, WorkingAreaLocation.RATIO_WEST, "west width share");
+            }
+            if (east != null) {
+                assertRatio(east.boxWidth() / (double) stationW, WorkingAreaLocation.RATIO_EAST, "east width share");
+            }
+        } else if (west != null && east != null) {
+            final double total = WorkingAreaLocation.RATIO_WEST + WorkingAreaLocation.RATIO_EAST;
+            assertRatio(west.boxWidth() / (double) stationW, WorkingAreaLocation.RATIO_WEST / total,
+                    "west width share without centre");
+            assertRatio(east.boxWidth() / (double) stationW, WorkingAreaLocation.RATIO_EAST / total,
+                    "east width share without centre");
+        }
+        if (rowAnchor(bounds) == null && bounds.size() == 1) {
+            final RegionBounds single = bounds.values().iterator().next();
+            Assertions.assertThat(single.boxWidth()).as("single region fills the width")
+                    .isGreaterThanOrEqualTo(stationW - 16);
+        }
+    }
+
+    private static void assertSubsetHeights(final Map<String, RegionBounds> bounds, final int stationH) {
+        final RegionBounds anchor = rowAnchor(bounds);
+        final RegionBounds north = bounds.get("North");
+        final RegionBounds south = bounds.get("South");
+        if (anchor != null) {
+            if (north != null) {
+                Assertions.assertThat(north.y).as("north is above the row").isLessThan(anchor.y);
+                assertRatio(north.boxHeight() / (double) stationH, WorkingAreaLocation.RATIO_NORTH,
+                        "north height share");
+            }
+            if (south != null) {
+                Assertions.assertThat(south.y).as("south is below the row").isGreaterThan(anchor.y);
+                assertRatio(south.boxHeight() / (double) stationH, WorkingAreaLocation.RATIO_SOUTH,
+                        "south height share");
+            }
+            final double northShare = north == null ? 0.0 : WorkingAreaLocation.RATIO_NORTH;
+            final double southShare = south == null ? 0.0 : WorkingAreaLocation.RATIO_SOUTH;
+            assertRatio(anchor.boxHeight() / (double) stationH, 1.0 - northShare - southShare, "row height share");
+        } else if (north != null && south != null) {
+            Assertions.assertThat(north.y).as("north is above south").isLessThan(south.y);
+            final double total = WorkingAreaLocation.RATIO_NORTH + WorkingAreaLocation.RATIO_SOUTH;
+            assertRatio(north.boxHeight() / (double) stationH, WorkingAreaLocation.RATIO_NORTH / total,
+                    "north height share without row");
+            assertRatio(south.boxHeight() / (double) stationH, WorkingAreaLocation.RATIO_SOUTH / total,
+                    "south height share without row");
+        } else {
+            final RegionBounds single = bounds.values().iterator().next();
+            Assertions.assertThat(single.boxHeight()).as("single region fills the height")
+                    .isGreaterThanOrEqualTo(stationH - 16);
+        }
+    }
+
+    private static void assertSubsetNodes(final SplitDockStation station, final Map<String, RegionBounds> bounds) {
+        assertVerticalNodes(station, bounds);
+        assertRowNodes(station, bounds);
+        assertOnlyExpectedNodeIds(station, bounds);
+    }
+
+    private static void assertVerticalNodes(final SplitDockStation station, final Map<String, RegionBounds> bounds) {
+        final boolean row = rowAnchor(bounds) != null;
+        final boolean hasNorth = bounds.containsKey("North");
+        final boolean hasSouth = bounds.containsKey("South");
+        if (row) {
+            if (hasNorth && hasSouth) {
+                assertNode(station, WorkingAreaLocation.NODE_NORTH, Orientation.VERTICAL,
+                        WorkingAreaLocation.RATIO_NORTH);
+                assertNode(station, WorkingAreaLocation.NODE_SOUTH, Orientation.VERTICAL,
+                        (1.0 - WorkingAreaLocation.RATIO_NORTH - WorkingAreaLocation.RATIO_SOUTH)
+                                / (1.0 - WorkingAreaLocation.RATIO_NORTH));
+            } else if (hasNorth) {
+                assertNode(station, WorkingAreaLocation.NODE_NORTH, Orientation.VERTICAL,
+                        WorkingAreaLocation.RATIO_NORTH);
+            } else if (hasSouth) {
+                assertNode(station, WorkingAreaLocation.NODE_SOUTH, Orientation.VERTICAL,
+                        1.0 - WorkingAreaLocation.RATIO_SOUTH);
+            }
+        } else if (hasNorth && hasSouth) {
+            assertNode(station, WorkingAreaLocation.NODE_NORTH, Orientation.VERTICAL,
+                    WorkingAreaLocation.RATIO_NORTH
+                            / (WorkingAreaLocation.RATIO_NORTH + WorkingAreaLocation.RATIO_SOUTH));
+        }
+    }
+
+    private static void assertRowNodes(final SplitDockStation station, final Map<String, RegionBounds> bounds) {
+        final boolean hasWest = bounds.containsKey("West");
+        final boolean hasCenter = bounds.containsKey("Center");
+        final boolean hasEast = bounds.containsKey("East");
+        if (hasCenter && hasWest && hasEast) {
+            assertNode(station, WorkingAreaLocation.NODE_WEST, Orientation.HORIZONTAL,
+                    WorkingAreaLocation.RATIO_WEST);
+            assertNode(station, WorkingAreaLocation.NODE_EAST, Orientation.HORIZONTAL,
+                    (1.0 - WorkingAreaLocation.RATIO_WEST - WorkingAreaLocation.RATIO_EAST)
+                            / (1.0 - WorkingAreaLocation.RATIO_WEST));
+        } else if (hasCenter && hasEast) {
+            assertNode(station, WorkingAreaLocation.NODE_EAST, Orientation.HORIZONTAL,
+                    1.0 - WorkingAreaLocation.RATIO_EAST);
+        } else if (hasCenter && hasWest) {
+            assertNode(station, WorkingAreaLocation.NODE_WEST, Orientation.HORIZONTAL,
+                    WorkingAreaLocation.RATIO_WEST);
+        } else if (hasWest && hasEast) {
+            assertNode(station, WorkingAreaLocation.NODE_WEST, Orientation.HORIZONTAL,
+                    WorkingAreaLocation.RATIO_WEST
+                            / (WorkingAreaLocation.RATIO_WEST + WorkingAreaLocation.RATIO_EAST));
+        }
+    }
+
+    private static void assertOnlyExpectedNodeIds(final SplitDockStation station,
+            final Map<String, RegionBounds> bounds) {
+        final List<Long> actualIds = new ArrayList<>(DockingTestMeasurements.nodeDividers(station).keySet());
+        Collections.sort(actualIds);
+        final List<Long> expectedIds = new ArrayList<>();
+        final boolean row = rowAnchor(bounds) != null;
+        final boolean hasNorth = bounds.containsKey("North");
+        final boolean hasSouth = bounds.containsKey("South");
+        final boolean hasWest = bounds.containsKey("West");
+        final boolean hasCenter = bounds.containsKey("Center");
+        final boolean hasEast = bounds.containsKey("East");
+        if (row) {
+            if (hasNorth) {
+                expectedIds.add(WorkingAreaLocation.NODE_NORTH);
+            }
+            if (hasSouth) {
+                expectedIds.add(WorkingAreaLocation.NODE_SOUTH);
+            }
+            if (hasCenter && hasWest && hasEast) {
+                expectedIds.add(WorkingAreaLocation.NODE_WEST);
+                expectedIds.add(WorkingAreaLocation.NODE_EAST);
+            } else if (hasCenter && hasEast) {
+                expectedIds.add(WorkingAreaLocation.NODE_EAST);
+            } else if (hasCenter && hasWest) {
+                expectedIds.add(WorkingAreaLocation.NODE_WEST);
+            } else if (hasWest && hasEast) {
+                expectedIds.add(WorkingAreaLocation.NODE_WEST);
+            }
+        } else if (hasNorth && hasSouth) {
+            expectedIds.add(WorkingAreaLocation.NODE_NORTH);
+        }
+        Collections.sort(expectedIds);
+        Assertions.assertThat(actualIds).as("split node ids for " + bounds.keySet()).isEqualTo(expectedIds);
+    }
+
+    @Test
+    public void everyRegionSubsetFollowsTheBorderLayoutConstants() throws Exception {
+        final List<WorkingAreaLocation[]> subsets = Arrays.asList(
+                new WorkingAreaLocation[] { WorkingAreaLocation.Center },
+                new WorkingAreaLocation[] { WorkingAreaLocation.West, WorkingAreaLocation.Center },
+                new WorkingAreaLocation[] { WorkingAreaLocation.Center, WorkingAreaLocation.East },
+                new WorkingAreaLocation[] { WorkingAreaLocation.West, WorkingAreaLocation.Center,
+                        WorkingAreaLocation.East },
+                new WorkingAreaLocation[] { WorkingAreaLocation.West, WorkingAreaLocation.East },
+                new WorkingAreaLocation[] { WorkingAreaLocation.North, WorkingAreaLocation.Center },
+                new WorkingAreaLocation[] { WorkingAreaLocation.Center, WorkingAreaLocation.South },
+                new WorkingAreaLocation[] { WorkingAreaLocation.North, WorkingAreaLocation.Center,
+                        WorkingAreaLocation.South },
+                new WorkingAreaLocation[] { WorkingAreaLocation.North, WorkingAreaLocation.South },
+                new WorkingAreaLocation[] { WorkingAreaLocation.North },
+                new WorkingAreaLocation[] { WorkingAreaLocation.West },
+                new WorkingAreaLocation[] { WorkingAreaLocation.East },
+                new WorkingAreaLocation[] { WorkingAreaLocation.South });
+        for (final WorkingAreaLocation[] subset : subsets) {
+            assertSubsetLayout(subset);
+        }
+    }
+
+    /**
+     * A user who drags the divider and then opens another region view must keep the moved ratio: the composer reads
+     * the divider currently in effect from the canonical split node before replacing the station tree.
+     */
+    @Test
+    public void aUserMovedDividerSurvivesTheNextComposition() throws Exception {
+        show(Arrays.asList(placed("chart", WorkingAreaLocation.Center),
+                placed("POI-Orders", WorkingAreaLocation.East), placed("POI", WorkingAreaLocation.East),
+                placed("PositionManager", WorkingAreaLocation.South),
+                placed("TradeAlerts", WorkingAreaLocation.South)));
+        final Map<String, RegionBounds> baseline = measure();
+        final SplitDockStation station = (SplitDockStation) workingArea.getStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            final Node eastSplit = DockingTestMeasurements.nodeById(station, WorkingAreaLocation.NODE_EAST);
+            Assertions.assertThat(eastSplit).as("canonical east split exists").isNotNull();
+            eastSplit.setDivider(0.55);
+            station.updateBounds();
+        });
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+        final Map<String, RegionBounds> moved = measure();
+        Assertions.assertThat(moved.get("chart").width).as("the moved divider narrowed the centre column"
+                + describe(moved)).isLessThan(baseline.get("chart").width);
+        Assertions.assertThat(moved.get("POI-Orders").width).as("and widened the east column" + describe(moved))
+                .isGreaterThan(baseline.get("POI-Orders").width);
+
+        showAdditional(placed("lateEast", WorkingAreaLocation.East));
+        final Map<String, RegionBounds> after = measure();
+        Assertions.assertThat(after.get("chart").width).as("the centre keeps the moved width after composition"
+                + describe(after)).isCloseTo(moved.get("chart").width, org.assertj.core.api.Assertions.within(4));
+        Assertions.assertThat(after.get("POI-Orders").width).as("the east keeps the moved width after composition"
+                + describe(after)).isCloseTo(moved.get("POI-Orders").width, org.assertj.core.api.Assertions.within(4));
+        final Node eastSplit = DockingTestMeasurements.nodeById(station, WorkingAreaLocation.NODE_EAST);
+        Assertions.assertThat(eastSplit).as("east split persisted").isNotNull();
+        Assertions.assertThat(Doubles.abs(eastSplit.getDivider() - 0.55)).as("the moved divider 0.55 survived, got "
+                + eastSplit.getDivider()).isLessThan(0.02);
+        Assertions.assertThat(DockingTestMeasurements.leafGroups(station)).as("lateEast joined the east leaf tabs")
+                .contains(List.of("POI", "POI-Orders", "lateEast"));
+    }
+
+    /**
+     * A composition must not switch every OTHER region back to its first sorted tab: each region leaf's current front
+     * dockable (the nested station's selected tab) is preserved, not only the globally focused view.
+     */
+    @Test
+    public void aCompositionKeepsEachRegionsSelectedTab() throws Exception {
+        show(Arrays.asList(placed("chart", WorkingAreaLocation.Center),
+                placed("POI-Orders", WorkingAreaLocation.East), placed("POI", WorkingAreaLocation.East),
+                placed("PositionManager", WorkingAreaLocation.South),
+                placed("TradeAlerts", WorkingAreaLocation.South)));
+        final ContentPaneDockable tradeAlerts = dockable("TradeAlerts");
+        final ContentPaneDockable positionManager = dockable("PositionManager");
+        final SplitDockStation station = (SplitDockStation) workingArea.getStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            Assertions.assertThat(DockingTestMeasurements.selectTab(station, positionManager.intern(),
+                    tradeAlerts.intern())).as("selected TradeAlerts as the south leaf's tab").isTrue();
+            Assertions.assertThat(DockingTestMeasurements.frontDockableId(station, tradeAlerts.intern())).isEqualTo(
+                    "TradeAlerts");
+        });
+        //any later region arrival triggers a composition; the south leaf's selected tab must stay TradeAlerts, not
+        //jump back to PositionManager - the first id-sorted tab, which is what reporting no selection would pick
+        showAdditional(placed("lateEastTab", WorkingAreaLocation.East));
+        Assertions.assertThat(DockingTestMeasurements.frontDockableId(station, tradeAlerts.intern()))
+                .as("south's selected tab survives the composition").isEqualTo("TradeAlerts");
+    }
+
+    /**
+     * A minimized view lives in another station and stays there. It must not be collected as a region tree leaf by the
+     * next composition (dropTree would drag it out of the minimize area and back into the working area).
+     */
+    @Test
+    public void aMinimizedViewIsNotPulledBackIntoTheRegionTree() throws Exception {
+        show(Arrays.asList(placed("chart", WorkingAreaLocation.Center),
+                placed("POI-Orders", WorkingAreaLocation.East), placed("POI", WorkingAreaLocation.East),
+                placed("PositionManager", WorkingAreaLocation.South),
+                placed("TradeAlerts", WorkingAreaLocation.South)));
+        final ContentPaneDockable chart = dockable("chart");
+        final SplitDockStation station = (SplitDockStation) workingArea.getStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> chart.setExtendedMode(ExtendedMode.MINIMIZED));
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+        Assertions.assertThat(chart.getExtendedMode()).as("chart is minimized").isEqualTo(ExtendedMode.MINIMIZED);
+        Assertions.assertThat(DockingTestMeasurements.leafContaining(station, chart.intern()))
+                .as("a minimized view is not in the split tree").isNull();
+
+        showAdditional(placed("lateSouthMin", WorkingAreaLocation.South));
+        Assertions.assertThat(chart.getExtendedMode()).as("still minimized after the composition")
+                .isEqualTo(ExtendedMode.MINIMIZED);
+        Assertions.assertThat(DockingTestMeasurements.leafContaining(station, chart.intern()))
+                .as("composition did not drag the minimized view back into the tree").isNull();
+        Assertions.assertThat(DockingTestMeasurements.leafGroups(station)).as("south leaf holds every normalized view")
+                .hasSize(2).contains(List.of("POI", "POI-Orders"),
+                        List.of("PositionManager", "TradeAlerts", "lateSouthMin"));
+    }
+
+    /**
+     * The other exclusion branch: a working area holding a dockable that is not a ContentPaneDockable is not ours to
+     * compose, and must be left exactly as the framework placed it.
+     */
+    @Test
+    public void aWorkingAreaWithAForeignDockableIsLeftUntouched() throws Exception {
+        show(List.of(placed("chart", WorkingAreaLocation.Center)));
+        final DefaultSingleCDockable foreign = EventDispatchThreadUtil.invokeAndWait(() -> {
+            final DefaultSingleCDockable created = new DefaultSingleCDockable("foreign", null, "Foreign", new JPanel());
+            workingArea.add(created);
+            created.setLocation(new CWorkingAreaLocation(workingArea));
+            created.setVisible(true);
+            return created;
+        });
+        Assertions.assertThat(foreign.isVisible()).as("the foreign dockable is shown").isTrue();
+        final Map<String, RegionBounds> beforeAttempt = measure();
+        final boolean composed = EventDispatchThreadUtil.invokeAndWait(() -> WorkingAreaRegionLayout.compose(workingArea));
+        Assertions.assertThat(composed).as("composition refuses an area with a foreign dockable").isFalse();
+        Assertions.assertThat(foreign.isVisible()).as("the foreign dockable stays shown").isTrue();
+        Assertions.assertThat(beforeAttempt.get("chart")).as("the region view is untouched")
+                .isEqualTo(measure().get("chart"));
+        EventDispatchThreadUtil.invokeAndWait(() -> control.removeDockable(foreign));
     }
 
 }

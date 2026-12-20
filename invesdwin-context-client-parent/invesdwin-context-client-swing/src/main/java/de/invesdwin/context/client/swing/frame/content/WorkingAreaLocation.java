@@ -24,8 +24,13 @@ import bibliothek.gui.dock.common.location.CWorkingAreaLocation;
  * framework does restore faithfully (verified by the round-trip cells), and a stack of detail panels inside one region
  * is written there rather than asked here.
  * <p>
- * {@link #Center} is the area the side regions leave over, which is why it asks the bare working area: a view placed
- * there is beside every side region automatically, in any opening order.
+ * {@link #Center} is the area the side regions leave over, which is why it asks the bare working area. The raw ask
+ * alone composes incrementally and therefore depends on arrival order (measured 2026-12-20: asked views-first the
+ * centre takes the full width and the sides collapse to 0 px tall); the canonical BorderLayout - centre beside the
+ * side columns, strips outside them, in any arrival order - is composed by
+ * {@link WorkingAreaRegionLayout#compose(bibliothek.gui.dock.common.CWorkingArea)}. The side node and leaf ids below
+ * are the keys the composer writes for those regions; Center asks the bare working area and the composer gives its leaf
+ * no region id. A restored layout keeps its own tree and is not re-composed.
  * <p>
  * Changing an id or a ratio changes the meaning of a previously written {@code layout.xml}; the version recorded by
  * {@code PersistentLayoutManager} is what detects that and falls back to these regions.
