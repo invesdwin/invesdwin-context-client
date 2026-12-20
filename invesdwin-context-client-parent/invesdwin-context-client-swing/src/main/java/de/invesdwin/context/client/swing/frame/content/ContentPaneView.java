@@ -3,6 +3,7 @@ package de.invesdwin.context.client.swing.frame.content;
 import java.awt.GridLayout;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
+import java.util.Map;
 
 import javax.annotation.concurrent.NotThreadSafe;
 import javax.swing.JFrame;
@@ -49,6 +50,12 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
 
     private CControl control;
     private CWorkingArea workingArea;
+    /**
+     * Whether the programmed region contract still owns the working area's arrangement. A start without a restored
+     * layout composes it on every region-addressed view arrival (see {@link WorkingAreaRegionLayout}); once a saved
+     * arrangement is restored, that layout is the user's and arrivals must not flatten it back to the programmed ratios.
+     */
+    private volatile boolean programmedRegionLayout = true;
     private CContentArea contentArea;
     private long lastMouseClickTimeMillis = FDates.MIN_DATE.millisValue();
     @SuppressWarnings("deprecation")
@@ -163,9 +170,20 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
         final ContentPaneDockable dockable = new ContentPaneDockable(uniqueId, view.getIcon(), title,
                 view.getComponent(), location);
         dockable.setTitleToolTip(view.getDescription());
+        //capture BEFORE the raw framework ask below can touch the canonical tree: dividers a user moved survive the
+        //arrival, and a raw interim arrangement can never pollute them (see WorkingAreaRegionLayout.captureDividers)
+        final Map<Long, Double> preservedDividers;
+        if (programmedRegionLayout && location instanceof IReusingWorkingAreaLocation) {
+            preservedDividers = WorkingAreaRegionLayout.captureDividers(workingArea);
+        } else {
+            preservedDividers = null;
+        }
         workingArea.add(dockable);
         setLocation(dockable, location);
         dockable.setVisible(true);
+        if (preservedDividers != null) {
+            WorkingAreaRegionLayout.compose(workingArea, preservedDividers);
+        }
         return dockable;
     }
 
@@ -228,6 +246,19 @@ public class ContentPaneView extends AView<ContentPaneView, JPanel> {
 
     public CControl getControl() {
         return control;
+    }
+
+    /**
+     * Whether arrivals of region-addressed views re-compose the working area's canonical layout. Projects the flag
+     * {@code PersistentLayoutManager} flips: a restored arrangement is the user's and must never be flattened back to
+     * the programmed ratios, while a start without one (and Reset Layout) is composed by the regions.
+     */
+    public void setProgrammedRegionLayout(final boolean programmedRegionLayout) {
+        this.programmedRegionLayout = programmedRegionLayout;
+    }
+
+    public boolean isProgrammedRegionLayout() {
+        return programmedRegionLayout;
     }
 
     public CContentArea getContentArea() {

@@ -19,12 +19,14 @@ public interface IReusingWorkingAreaLocation extends IWorkingAreaLocation {
     static void setLocation(final ContentPaneDockable dockable, final CWorkingArea workingArea,
             final IReusingWorkingAreaLocation location) {
         //Deterministic on purpose: the region names both its split node and its leaf, so every view of a region lands in
-        //the same leaf and the framework tabs them together there. The previous rule asked
-        //CDockable.setLocationsAside(Filter), which searches the FOCUS HISTORY - whether two views shared a region then
-        //depended on which of them had been focused last, so the arrangement changed with the order the views happened
-        //to open in. That was tolerable while strategy initialisation blocked and the open order was fixed; with
-        //non-blocking initialisation it is not, and it is the reason the app needed a priority ladder and a
-        //setMinimumSize workaround to get the layout it wanted.
+        //the same leaf and the framework tabs them together there; the previous rule asked
+        //CDockable.setLocationsAside(Filter), which searched the FOCUS HISTORY. This single ask still composes
+        //incrementally in the framework, so which side of a split an earlier view ends up on depends on the arrival
+        //order. WorkingAreaRegionLayout.compose builds the whole canonical BorderLayout tree at once and deploys it,
+        //which ContentPaneView uses for region-addressed arrivals while the programmed regions own the arrangement
+        //(a restored layout, or a working area holding a view outside the region contract, is left to the framework);
+        //addView still issues this single ask first and composes afterwards. This primitive remains for callers that
+        //place one dockable on an otherwise arranged station.
         dockable.setLocation(location.newLocation(CLocation.working(workingArea)));
     }
 

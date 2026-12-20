@@ -16,6 +16,7 @@ import de.invesdwin.aspects.annotation.EventDispatchThread;
 import de.invesdwin.aspects.annotation.EventDispatchThread.InvocationType;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneDockable;
 import de.invesdwin.context.client.swing.frame.content.IReusingWorkingAreaLocation;
+import de.invesdwin.context.client.swing.frame.content.WorkingAreaRegionLayout;
 import de.invesdwin.context.client.swing.api.view.AModel;
 import de.invesdwin.context.client.swing.api.view.AView;
 import de.invesdwin.context.client.swing.api.view.IDockable;
@@ -57,6 +58,14 @@ public class ContentPane {
     private boolean skeletonMode;
     @GuardedBy("@EventDispatchThread")
     private boolean regionsReapplyQueued;
+    /**
+     * Whether any arrival displaced a placeholder while this skeleton batch was armed. The displacement arm
+     * returns from {@link #reapplyRegionsIfSkeletonMode()} while placeholders still stand; the batch can then
+     * drain by ADOPTION instead, and the drain has to route into the repair when a displacement was seen -
+     * measured live 2026-12-20 09:05: the centre's chart placeholders were displaced by a real chart, the
+     * east/south ones adopted, the licence withdrew as "nothing displaced" and the frame stayed squished.
+     */
+    private boolean skeletonBatchDisplaced;
 
     /**
      * Throws an exception if the View has not been added yet.
@@ -111,6 +120,7 @@ public class ContentPane {
         //set would let a later displacement flatten an arrangement that has nothing to do with the skeleton
         skeletonMode = false;
         regionsReapplyQueued = false;
+        skeletonBatchDisplaced = false;
         final List<AView<?, ?>> viewsCopy = new ArrayList<>(id_visibleView.values());
         for (final AView<?, ?> view : viewsCopy) {
             removeView(view);
@@ -208,6 +218,23 @@ public class ContentPane {
         return dropped;
     }
 
+    /**
+     * Drops the placeholders among {@code ids} still open, and answers how many went. A restore that fails after its
+     * slots were put in calls this with the ids that failed file named: only those leave, never placeholders the
+     * session itself had standing for other ids.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public int removePlaceholders(final Set<String> ids) {
+        int dropped = 0;
+        for (final AView<?, ?> view : new ArrayList<>(id_visibleView.values())) {
+            if (view instanceof PlaceholderView && ids.contains(view.getId())) {
+                removeView(view);
+                dropped++;
+            }
+        }
+        return dropped;
+    }
+
 /**
      * Whether anything is open in the content area - the condition a preliminary skeleton must not compete with.
      */
@@ -275,6 +302,7 @@ public class ContentPane {
             return;
         }
         skeletonMode = true;
+        skeletonBatchDisplaced = false;
     }
 
     /**
@@ -300,6 +328,13 @@ public class ContentPane {
             return;
         }
         if (!getOpenPlaceholderIds().isEmpty()) {
+            return;
+        }
+        if (skeletonBatchDisplaced) {
+            //a displacement was seen in this batch while placeholders still stood (the displacement arm returned
+            //then), and the batch drained through ADOPTION instead - the repair is still owed, exactly as the
+            //displacement arm would have taken it. reapplyRegionsIfSkeletonMode() clears the licence and flags.
+            reapplyRegionsIfSkeletonMode();
             return;
         }
         skeletonMode = false;
@@ -330,6 +365,7 @@ public class ContentPane {
         //the licence lives exactly as long as the placeholders it was armed for. A view the user opens minutes into a
         //session must not reset the dividers they have moved in the meantime.
         skeletonMode = false;
+        skeletonBatchDisplaced = false;
         if (regionsReapplyQueued) {
             return;
         }
@@ -379,12 +415,24 @@ public class ContentPane {
     }
 
     /**
-     * Puts every visible view back into the region it was asked for, without closing anything. Deterministic order
-     * on purpose: the split tree the framework builds depends on the order the asks arrive in, so a reset that
-     * iterated a hash map could produce a different arrangement each time.
+     * Puts every visible view back into the region it was asked for, without closing anything. The programmed regions
+     * compose the whole working area into one canonical BorderLayout tree ({@link WorkingAreaRegionLayout#compose}); a
+     * working area holding a view outside the region contract falls back to the deterministic single-ask order below.
      */
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reapplyRegions() {
+        if (WorkingAreaRegionLayout.compose(contentPaneView.getWorkingArea())) {
+            return;
+        }
+        reapplyRegionsIncrementally();
+    }
+
+    /**
+     * The fallback for a working area that holds views outside the region contract: deterministic ask order, centre
+     * first then the sides. The split tree the framework builds depends on ask order, so the order here is explicit.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    private void reapplyRegionsIncrementally() {
         //the skeleton first: the framework composes each new ask against the split nodes a previous arrangement left
         //behind, and those leftovers are what turn a region ask into a full-width row (see ContentPaneView.clearRegions)
         contentPaneView.clearRegions();
@@ -417,6 +465,7 @@ public class ContentPane {
             contentDockable.setVisible(true);
         }
     }
+
     public void showMainFrame() {
         final de.invesdwin.context.client.swing.frame.app.DelegateRichApplication application = (de.invesdwin.context.client.swing.frame.app.DelegateRichApplication) Application
                 .getInstance();
@@ -581,6 +630,7 @@ public class ContentPane {
                     final int displaced = removeRegionPlaceholders(location, view);
                     addView(view, location);
                     if (displaced > 0) {
+                        skeletonBatchDisplaced |= skeletonMode;
                         reapplyRegionsIfSkeletonMode();
                     }
                     returnView = view;
@@ -589,6 +639,7 @@ public class ContentPane {
                 final int displaced = removeRegionPlaceholders(location, view);
                 addView(view, location);
                 if (displaced > 0) {
+                    skeletonBatchDisplaced |= skeletonMode;
                     reapplyRegionsIfSkeletonMode();
                 }
                 returnView = view;
@@ -598,11 +649,23 @@ public class ContentPane {
             EventDispatchThreadUtil.invokeLater(new Runnable() {
                 @Override
                 public void run() {
-                    restoreFocusedView.getDockable().requestFocus();
+                    requestFocusIfPresent(restoreFocusedView);
                 }
             });
         }
         return returnView;
+    }
+
+    /**
+     * The deferred focus restore of {@code showView}: the view's dockable may have been removed between the EDT hop
+     * being queued and running (a placeholder dropped again by a failed restore is how this was met), so the dockable
+     * is asked for again rather than dereferenced from the queued call site.
+     */
+    private static void requestFocusIfPresent(final AView<?, ?> view) {
+        final IDockable dockable = view.getDockable();
+        if (dockable != null) {
+            dockable.requestFocus();
+        }
     }
 
     public boolean isPreserveExistingView(final AView<?, ?> existingView, final AView<?, ?> view) {
