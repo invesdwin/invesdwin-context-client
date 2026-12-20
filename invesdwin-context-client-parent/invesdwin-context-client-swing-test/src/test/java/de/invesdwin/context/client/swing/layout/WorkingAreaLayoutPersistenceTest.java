@@ -165,6 +165,22 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         return contentPane.showView(new IdKeepingTestModelView(id), region);
     }
 
+    private boolean isSlotOpen(final String id) throws Exception {
+        final boolean[] slotOpen = new boolean[1];
+        EventDispatchThreadUtil.invokeAndWait(() -> {
+            slotOpen[0] = contentPane.findView(id) instanceof PlaceholderView;
+        });
+        return slotOpen[0];
+    }
+
+    private void awaitNoSlot(final String id) throws Exception {
+        final long deadline = FDateMillis.nowMillis() + 5000L;
+        while (isSlotOpen(id) && FDateMillis.nowMillis() < deadline) {
+            Thread.sleep(25);
+        }
+        Assertions.assertThat(Boolean.valueOf(isSlotOpen(id)))
+                .as("[" + id + "] is not left standing as a placeholder").isFalse();
+    }
 
 
     @Test
@@ -313,10 +329,11 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reset());
             EventDispatchThreadUtil.invokeAndWait(() -> contentPane.reapplyRegions());
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(legacyFile));
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("restoring this file would have opened a placeholder per dockable it names - the version guard"
-                            + " must refuse the file before that happens (placeholders in the file: "
-                            + placeholdersInFile + ")").isEmpty();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
+                    .as("the version guard refused the file before a slot was opened (placeholders in the file: "
+                            + placeholdersInFile + ")").isFalse();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("orderDetails")))
+                    .as("and left no slot for the second dockable either").isFalse();
         } finally {
             legacyFile.delete();
         }
@@ -388,11 +405,11 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
      * with the same harness as the cells above: centre, east and south on a fresh tree are 1104x573, 468x573 and
      * 1582x228; the same three asked after an arrangement had been used and closed come out as three full-width rows
      * (1582x401, 1582x270, 1582x98), because the fresh centre ask wrapped a new node around the leftover subtree. So
-     * {@code resetLayout} empties the working area's skeleton before it re-applies the programmed regions - and the
-     * views that stay open come back at exactly the geometry the region contract promises.
+     * {@code resetLayout} discards the station tree and composes the programmed regions again - and the views that
+     * stay open come back at exactly the geometry the region contract promises.
      */
     @Test
-    public void aResetRebuildsTheSkeletonAnEarlierArrangementLeftBehind() throws Exception {
+    public void aResetRebuildsTheRegionsAnEarlierArrangementLeftBehind() throws Exception {
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
         final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
         final TestModelView positionManager = show("positionManager", WorkingAreaLocation.South);
@@ -408,7 +425,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             contentPane.removeView(journal);
         });
 
-        final File layoutFile = File.createTempFile("client-swing-reset-skeleton", ".xml");
+        final File layoutFile = File.createTempFile("client-swing-reset-regions", ".xml");
         try {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().resetLayout(layoutFile));
             final Map<String, String> afterReset = DockingTestMeasurements.sizesOf(chart, orderDetails,
@@ -433,10 +450,11 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     }
 
     /**
-     * Ctrl+S is a second way the file gets written, so it has to obey the same two laws as the auto-save: never
-     * persist a skeleton, and never fail quietly. The writer is reached through {@code ContentPaneView.handSaveLayout}
-     * rather than by simulating a key event - the key dispatcher is an anonymous listener that only the framework
-     * calls, so without that seam nothing in the suite pins which writer a hand save uses.
+     * Ctrl+S is a second way the file gets written, so it has to obey the same laws as the auto-save: write the
+     * arrangement atomically and report failures instead of failing quietly. The writer is reached through
+     * {@code ContentPaneView.handSaveLayout} rather than by simulating a key event - the key dispatcher is an
+     * anonymous listener that only the framework calls, so without that seam nothing in the suite pins which writer a
+     * hand save uses.
      */
     @Test
     public void theHandSaveWritesTheStampedFileAtTheApplicationsOwnPath() throws Exception {
@@ -458,35 +476,11 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         }
     }
 
-    @Test
-    public void theHandSaveRefusesToOverwriteAGoodFileWithASkeleton() throws Exception {
-        startFromAnEmptyStation();
-        final File layoutFile = PersistentLayoutManager.getLayoutFile();
-        layoutFile.delete();
-        try {
-            show("handChart", WorkingAreaLocation.Center);
-            show("handOrders", WorkingAreaLocation.East);
-            EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
-            Assertions.assertThat(layoutFile.exists()).as("the good arrangement is on disk first").isTrue();
-            final String good = Files.readFileToString(layoutFile);
-
-            //a placeholder now open means the arrangement on screen is incomplete: pressing Ctrl+S here must leave the
-            //file alone, exactly as the auto-save does when the frame is hidden during the early UI
-            contentPane.showView(new PlaceholderView("aSlotNothingWillFill"), WorkingAreaLocation.South, false);
-            EventDispatchThreadUtil.invokeAndWait(() -> contentPaneView.handSaveLayout());
-            Assertions.assertThat(Files.readFileToString(layoutFile))
-                    .as("the guard refused, so the file still holds the arrangement it had").isEqualTo(good);
-        } finally {
-            layoutFile.delete();
-        }
-    }
-
     /**
      * A terminated session used to lose its arrangement: the only writer was the hideMainFrame hook, which a SIGTERM
-     * never reaches (measured live 2026-12-15 - a TERM'd demo left no layout.xml behind). These two cells pin the
-     * decision the teardown seam makes and the guard it shares with the exit path; that the seam is reached at JVM exit
-     * is witnessed by a live run, not by a unit cell. Called from the test thread on purpose, so the bounded writer
-     * thread the hook uses is the thing under test.
+     * never reaches (measured live 2026-12-15 - a TERM'd demo left no layout.xml behind). This cell pins the decision
+     * the teardown seam makes; that the seam is reached at JVM exit is witnessed by a live run, not by a unit cell.
+     * Called from the test thread on purpose, so the bounded writer thread the hook uses is the thing under test.
      */
     @Test
     public void aTerminatedSessionStillWritesItsLayout() throws Exception {
@@ -507,30 +501,6 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     .isEqualTo(Integer.valueOf(PersistentLayoutManager.LAYOUT_VERSION));
             Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
                     .as("the staged file was published, not left lying next to the target").isZero();
-        } finally {
-            file.delete();
-        }
-    }
-
-    /**
-     * The guard the exit path enforces applies at teardown too: a start whose views have not arrived yet must never
-     * replace the user's file with its skeleton.
-     */
-    @Test
-    public void theTeardownSaveRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
-        startFromAnEmptyStation();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
-                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
-        Assertions.assertThat(contentPane.getOpenPlaceholderIds()).as("a placeholder is open").isNotEmpty();
-
-        final File file = File.createTempFile("client-swing-teardown-pending", ".xml");
-        Assertions.assertThat(file.delete()).isTrue();
-        try {
-            layoutManager().saveLayoutAtShutdown(file);
-            Assertions.assertThat(Boolean.valueOf(file.exists()))
-                    .as("the teardown save refused instead of saving a preview").isFalse();
-            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
-                    .as("and it left no staged file behind either").isZero();
         } finally {
             file.delete();
         }
@@ -583,9 +553,9 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
 
     /**
-     * A named layout is a file of its own next to the automatic one, written by the same path - so every guard the
-     * default file has (version stamp, placeholder refusal, atomic publish) applies to it unchanged, and there is no
-     * second persistence route that could drift away from the first.
+     * A named layout is a file of its own next to the automatic one, written by the same path - so every rule the
+     * default file obeys (version stamp, atomic publish) applies to it unchanged, and there is no second persistence
+     * route that could drift away from the first.
      */
     @Test
     public void aNamedLayoutIsAFileOfItsOwnNextToTheDefaultOne() throws Exception {
@@ -824,25 +794,6 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         }
     }
 
-    /** The guard inside saveLayout itself, not only the one the named verb adds for the user's sake. */
-    @Test
-    public void theSharedWriterRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
-        startFromAnEmptyStation();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
-                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
-        final File file = File.createTempFile("client-swing-shared-writer-pending", ".xml");
-        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
-        try {
-            EventDispatchThreadUtil.invokeAndWait(
-                    () -> layoutManager().saveLayoutAtomically(file, "the shared writer"));
-            Assertions.assertThat(Boolean.valueOf(file.isFile())).as("it refused").isFalse();
-            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
-                    .as("and left nothing staged").isZero();
-        } finally {
-            file.delete();
-        }
-    }
-
     /** Deleting the layout that is marked current has to clear the mark, not leave the menu lying. */
     @Test
     public void deletingTheCurrentNamedLayoutClearsTheMark() throws Exception {
@@ -860,27 +811,6 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             NamedLayouts.getFile(name).delete();
         }
     }
-
-    /** The pending-placeholder guard is shared with the automatic saves; what an explicit verb adds is the answer. */
-    @Test
-    public void aNamedSaveIsRefusedWhileAPlaceholderStillHoldsASlot() throws Exception {
-        startFromAnEmptyStation();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
-                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
-        final String name = "Refused Cell";
-        final File target = NamedLayouts.getFile(name);
-        final boolean[] saved = new boolean[1];
-        try {
-            EventDispatchThreadUtil.invokeAndWait(() -> saved[0] = layoutManager().saveNamedLayout(name, false));
-            Assertions.assertThat(Boolean.valueOf(saved[0])).as("the guard refuses an explicit save too").isFalse();
-            Assertions.assertThat(Boolean.valueOf(target.exists())).as("and writes no named file").isFalse();
-            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(target).length)
-                    .as("leaving no staged sibling either").isZero();
-        } finally {
-            target.delete();
-        }
-    }
-
 
     /** The notify seam the fill pass hangs on: an applied layout calls it, a refused file does not. */
     @Test
@@ -950,9 +880,9 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /**
      * A named layout applied over a session whose views are already open must not tear those views out and leave a
-     * preview in their place. The restore pre-creates a placeholder per recorded id, and the content area recognises the
+     * placeholder in their place. The restore pre-creates a slot per recorded id, and the content area recognises the
      * collision with a live view of the same id and keeps the live one. Pinned by geometry and by the absence of open
-     * placeholders, because "a tab with the same title" would also be true of a preview.
+     * placeholders, because "a tab with the same title" would also be true of a placeholder.
      */
     @Test
     public void applyingALayoutOverAnOpenSessionKeepsTheViewsThatAreOpen() throws Exception {
@@ -968,12 +898,12 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveNamedLayout(name, false));
             EventDispatchThreadUtil.invokeAndWait(() -> applied[0] = layoutManager().applyNamedLayout(name, false));
             Assertions.assertThat(Boolean.valueOf(applied[0])).as("the apply went through").isTrue();
+            awaitNoSlot("chart");
+            awaitNoSlot("orderDetails");
             final Map<String, String> after = DockingTestMeasurements.sizesOf(chart, orderDetails);
             Assertions.assertThat(after).as("the same two views in the same places; before"
                     + DockingTestMeasurements.describe(before) + " after" + DockingTestMeasurements.describe(after))
                     .isEqualTo(before);
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("no placeholder left standing over a live view").isEmpty();
         } finally {
             target.delete();
         }
@@ -982,10 +912,10 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
     /**
      * What the running-session drop actually costs, pinned instead of assumed. A slot for a view this session has not
-     * opened yet is dropped when a layout is applied to a session that already has views on screen - keeping it would
-     * block every later save forever - so that view cannot be pulled into the region the file recorded for it. It must
-     * still open, and into its programmed region, and the session must still be able to save afterwards. That is the
-     * trade, and it is only honest if a cell says what the dropped slot does and does not buy.
+     * opened yet is dropped once the apply's fill pass leaves it unclaimed - so the view cannot adopt the region the
+     * file recorded for it. It must still open, and into its programmed region, and the session must still be able to
+     * save afterwards. That is the trade, and it is only honest if a cell says what the dropped slot does and does
+     * not buy.
      */
     @Test
     public void aViewArrivingAfterAMidSessionApplyStillGetsItsProgrammedRegion() throws Exception {
@@ -1008,6 +938,7 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             //a running session that has only the chart open applies it: the south slot has nothing to receive it yet
             show("chart", WorkingAreaLocation.Center);
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
+            awaitNoSlot("positionManager");
             //the view that the file names arrives only afterwards
             final TestModelView late = show("positionManager", WorkingAreaLocation.South);
             final Map<String, String> afterSizes = DockingTestMeasurements.sizesOf(late);
@@ -1018,8 +949,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                             + ")")
                     .isCloseTo(Long.valueOf(controlSouth),
                             org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("and no placeholder is left standing for it").isEmpty();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
+                    .as("and no placeholder is left standing for it").isFalse();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayoutAtomically(afterApply, "after the drop"));
             Assertions.assertThat(Boolean.valueOf(afterApply.isFile()))
                     .as("and the session can save again - the point of dropping the slot").isTrue();
@@ -1030,10 +961,10 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     }
 
     /**
-     * The same file, two moments: at a start the slots the file names stay as previews until their views arrive - that
-     * is what the placeholder pass exists for - and in a running session a slot nothing fills is dropped, because an
-     * open placeholder keeps the pending-placeholder guard from ever letting the session save again. Pinned as a pair: the
-     * difference between the two is the whole policy.
+     * The same file, two moments: at a start the slots the file names stay open until their views arrive - that is what
+     * the placeholder pass exists for - and in a running session a slot the fill pass leaves unclaimed is dropped so a
+     * preview for a view this session will never open does not stay on screen. Pinned as a pair: the difference between
+     * the two is the whole policy.
      */
     @Test
     public void aStartKeepsTheSlotsAFilledSessionWouldDrop() throws Exception {
@@ -1047,16 +978,19 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
             //first: the start case, nothing open when the file is applied
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("a start keeps the slots the file named until their views arrive").isNotEmpty();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
+                    .as("a start keeps the slots the file named until their views arrive").isTrue();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
+                    .as("both file-named slots stand open").isTrue();
 
             //then: the running-session case, one view already on screen when the same file is applied again
             show("chart", WorkingAreaLocation.Center);
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("the chart took its slot back, the other is still a preview").isNotEmpty();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
+                    .as("the chart took its slot back").isFalse();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
+                    .as("the other is still a restored slot").isTrue();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
-            Assertions.assertThat(contentPane.getOpenPlaceholderIds())
-                    .as("and the slot nothing filled is dropped, so this session can save again").isEmpty();
+            awaitNoSlot("positionManager");
         } finally {
             file.delete();
         }
@@ -1088,25 +1022,6 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     .contains("dock.single.orderDetails").isNotEqualTo(first);
             Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
                     .as("and leaves no staged sibling").isZero();
-        } finally {
-            file.delete();
-        }
-    }
-
-    /** The shared guard applies to the timer too: a start that has not seen its views must not overwrite the file. */
-    @Test
-    public void theAutosavePassRefusesWhileAPlaceholderStillHoldsASlot() throws Exception {
-        startFromAnEmptyStation();
-        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().preparePlaceholders(java.util.List.of(
-                new de.invesdwin.context.client.swing.api.guiservice.PendingRegion("chart", WorkingAreaLocation.Center))));
-        final File file = File.createTempFile("client-swing-autosave-pending", ".xml");
-        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
-        try {
-            layoutManager().runAutosavePass(file);
-            Assertions.assertThat(Boolean.valueOf(file.isFile()))
-                    .as("the pass refused instead of saving a preview").isFalse();
-            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
-                    .as("and left nothing staged").isZero();
         } finally {
             file.delete();
         }

@@ -79,8 +79,8 @@ public class RichApplicationStartupHook implements IStartupHook {
 
                 if (frameVisibilityFor(delegate.isShowMainFrameDuringStartup(),
                         delegate.isHideMainFrameOnStartup()) == FrameVisibility.DURING_STARTUP) {
-                    //the skeleton (placeholders plus the status bar) is on the frame at this point, so the user sees
-                    //what is being waited for instead of a splash that disappears into nothing
+                    //the frame with its status bar is on screen at this point, so the user sees what is being waited
+                    //for instead of a splash that disappears into nothing
                     application.showMainFrame();
                 }
             }
@@ -114,7 +114,7 @@ public class RichApplicationStartupHook implements IStartupHook {
     /**
      * When the main frame is shown. A decision over the two delegate flags rather than two independent ifs, because the
      * interaction between them IS the behaviour: an application may want the frame hidden until a view opens (the old
-     * blocking design), shown once startup hooks are done, or shown immediately with a placeholder skeleton. The early
+     * blocking design), shown once startup hooks are done, or shown immediately while the views arrive. The early
      * flag wins: {@code showMainFrame()} returns when the frame is already visible, so the late path has nothing to
      * undo.
      */

@@ -19,7 +19,6 @@ import de.invesdwin.context.client.swing.test.FrameFixtureStub;
 import de.invesdwin.context.test.ATest;
 import de.invesdwin.context.test.ITestContextSetup;
 import de.invesdwin.util.assertions.Assertions;
-import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.lang.Files;
 import de.invesdwin.util.swing.EventDispatchThreadUtil;
 import jakarta.inject.Inject;
@@ -111,29 +110,4 @@ public class PlaceholderBindingTest extends ATest {
                         + " nulls the placeholder's dockable, or the removal deletes nothing").isEmpty();
     }
 
-
-    /**
-     * The set {@code extractPlaceholders} returns is not a local: {@code restoreLayout} assigns it straight to
-     * {@code restoredPlaceholderIds}, where both declaration routes write and the EDT reads it. A single-threaded
-     * cell cannot see a race, but it CAN see which factory produced the one set that becomes shared state - the
-     * unsafe factory was reachable again on every restore until the 18.12 fix (audit panel). The cell lives in this
-     * package because the seam is package-visible on purpose.
-     */
-    @Test
-    public void theRestoreHandsItsBookToTheThreadSafeFactory() throws Exception {
-        final File layoutFile = File.createTempFile("placeholder-book-factory", ".xml");
-        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
-        try {
-            Assertions.assertThat(Files.writeStringToFileIfDifferent(layoutFile,
-                    "<layout><placeholder>dock.single.bookShapeTest</placeholder></layout>"))
-                    .as("the test layout is written").isTrue();
-            final Set<String> ids = PersistentLayoutManager.extractPlaceholders(layoutFile);
-            Assertions.assertThat(ids).as("the file's placeholder is read back").contains("bookShapeTest");
-            Assertions.assertThat(ids.getClass())
-                    .as("this set becomes the live provenance book - it must be the safe factory's kind")
-                    .isEqualTo(ILockCollectionFactory.getInstance(true).newLinkedSet().getClass());
-        } finally {
-            Files.deleteQuietly(layoutFile);
-        }
-    }
 }
