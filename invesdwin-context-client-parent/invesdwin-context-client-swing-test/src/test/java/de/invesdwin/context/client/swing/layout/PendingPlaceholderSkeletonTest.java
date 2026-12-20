@@ -1553,6 +1553,83 @@ public class PendingPlaceholderSkeletonTest extends ATest {
         Assertions.assertThat(space.getDescription()).as("the tooltip sentence is recomputed from the new label")
                 .contains(renamed);
     }
+    @Test
+    public void theInitialSkeletonComposesTheProgrammedRegionsWhateverPassesTheRegistrationsArriveIn() throws Exception {
+        //measured 2026-12-20: the production walk declares in SEVERAL passes - the views of the first strategy models
+        //(east POIs, south position manager/alerts) before any chart listener exists, then the charts. Asked in that
+        //order the framework leaves the centre taking the full width and the sides a tab-height strip (chart 1006x637,
+        //the rest 1006x0 offline in this fixture) - while the chart-first baseline measures 700x450 / 296x450 / 1006x175.
+        //The re-compose after each pass while the skeleton licence stands puts the programmed regions back in
+        //ContentPane's canonical order (centre first, then the sides), so the initial layout no longer depends on when
+        //the registrations arrive.
+        startFromAnEmptyStation();
+        showAppViews();
+        final Map<String, String> baseline = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("strategyDetails"), view("positionManager"), view("alerts"));
+        Assertions.assertThat(baseline).as("five views placed with no placeholders in the way").hasSize(5);
 
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(List.of(
+                new PendingRegion("orderDetails", WorkingAreaLocation.East),
+                new PendingRegion("strategyDetails", WorkingAreaLocation.East),
+                new PendingRegion("positionManager", WorkingAreaLocation.South),
+                new PendingRegion("alerts", WorkingAreaLocation.South))));
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(List.of(
+                new PendingRegion("chart", WorkingAreaLocation.Center))));
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+
+        final Map<String, String> skeleton = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("strategyDetails"), view("positionManager"), view("alerts"));
+        Assertions.assertThat(skeleton).as("the skeleton places all five spaces").hasSize(5);
+        for (final String id : baseline.keySet()) {
+            Assertions.assertThat(areaOf(skeleton.get(id)))
+                    .as("[" + id + "] keeps the programmed area after the late pass (without " + baseline.get(id)
+                            + ", with " + skeleton.get(id) + ")")
+                    .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
+        }
+        showAppViews();
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+        final Map<String, String> adopted = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("strategyDetails"), view("positionManager"), view("alerts"));
+        for (final String id : baseline.keySet()) {
+            Assertions.assertThat(areaOf(adopted.get(id)))
+                    .as("[" + id + "] keeps its area through adoption (without " + baseline.get(id) + ", with "
+                            + adopted.get(id) + ")")
+                    .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
+        }
+    }
+    @Test
+    public void aBatchThatSawADisplacementAndThenDrainsByAdoptionIsRepaired() throws Exception {
+        //measured live 2026-12-20 09:05: the skeleton's centre chart placeholders were displaced by a real chart whose
+        //id no placeholder matched (it was opened later than the declared ones), while the four view spaces were
+        //ADOPTED by identity - the batch drained with the licence withdrawing as "nothing displaced", the repair never
+        //ran, and the frame stayed squished (centre full width, the side regions a tab-height strip). The drain must
+        //route into the repair when a displacement was seen in the same batch.
+        startFromAnEmptyStation();
+        showAppViews();
+        final Map<String, String> baseline = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("strategyDetails"), view("positionManager"), view("alerts"));
+        Assertions.assertThat(baseline).as("five views placed with no placeholders in the way").hasSize(5);
+
+        startFromAnEmptyStation();
+        EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().declarePendingRegions(List.of(
+                new PendingRegion("staleChart", WorkingAreaLocation.Center),
+                new PendingRegion("orderDetails", WorkingAreaLocation.East),
+                new PendingRegion("strategyDetails", WorkingAreaLocation.East),
+                new PendingRegion("positionManager", WorkingAreaLocation.South),
+                new PendingRegion("alerts", WorkingAreaLocation.South))));
+        showAppViews();
+        EventDispatchThreadUtil.invokeAndWait(() -> Assertions.assertThat(true).isTrue());
+
+        final Map<String, String> repaired = DockingTestMeasurements.sizesOf(view("chart"), view("orderDetails"),
+                view("strategyDetails"), view("positionManager"), view("alerts"));
+        Assertions.assertThat(repaired).as("all five views placed").hasSize(5);
+        for (final String id : baseline.keySet()) {
+            Assertions.assertThat(areaOf(repaired.get(id)))
+                    .as("[" + id + "] owes the repair after a mixed displacement/adoption drain (without "
+                            + baseline.get(id) + ", with " + repaired.get(id) + ")")
+                    .isCloseTo(areaOf(baseline.get(id)), org.assertj.core.api.Assertions.within(40_000L));
+        }
+    }
 
 }

@@ -278,6 +278,19 @@ public class PersistentLayoutManager {
             return List.of();
         }
         preparePlaceholders(placeholders.values());
+        //The programmed regions compose by ask order in the framework: a side asked before the centre leaves
+        //the centre taking the full width and the sides a tab-height strip (measured offline 2026-12-20: chart
+        //1582x825, the sides 468/1104 x0, where the chart-first baseline measures 1582x401 / 468x400 / 1104x400).
+        //A first start calls this declaration route in SEVERAL passes - the views of the first strategy models
+        //(east, south) before any chart listener exists, then the charts - so after each pass while the preview
+        //batch still shadows the frame re-apply the regions in ContentPane's canonical order (centre first, then
+        //the sides): the same repair the displacement route owns, reached by the id-adoption route too. Gated on
+        //the skeleton licence: a restored session or one with real views open must never be flattened here.
+        if (contentPane.isSkeletonMode()) {
+            LOG.info("Re-composing the skeleton's programmed regions: [%s] placeholder(s) declared by this pass, [%s] stand in total.",
+                    Integer.valueOf(placeholders.size()), Integer.valueOf(contentPane.getOpenPlaceholderIds().size()));
+            contentPane.reapplyRegions();
+        }
         return new ArrayList<>(placeholders.keySet());
     }
 

@@ -57,6 +57,14 @@ public class ContentPane {
     private boolean skeletonMode;
     @GuardedBy("@EventDispatchThread")
     private boolean regionsReapplyQueued;
+    /**
+     * Whether any arrival displaced a placeholder while this skeleton batch was armed. The displacement arm
+     * returns from {@link #reapplyRegionsIfSkeletonMode()} while placeholders still stand; the batch can then
+     * drain by ADOPTION instead, and the drain has to route into the repair when a displacement was seen -
+     * measured live 2026-12-20 09:05: the centre's chart placeholders were displaced by a real chart, the
+     * east/south ones adopted, the licence withdrew as "nothing displaced" and the frame stayed squished.
+     */
+    private boolean skeletonBatchDisplaced;
 
     /**
      * Throws an exception if the View has not been added yet.
@@ -111,6 +119,7 @@ public class ContentPane {
         //set would let a later displacement flatten an arrangement that has nothing to do with the skeleton
         skeletonMode = false;
         regionsReapplyQueued = false;
+        skeletonBatchDisplaced = false;
         final List<AView<?, ?>> viewsCopy = new ArrayList<>(id_visibleView.values());
         for (final AView<?, ?> view : viewsCopy) {
             removeView(view);
@@ -275,6 +284,7 @@ public class ContentPane {
             return;
         }
         skeletonMode = true;
+        skeletonBatchDisplaced = false;
     }
 
     /**
@@ -300,6 +310,13 @@ public class ContentPane {
             return;
         }
         if (!getOpenPlaceholderIds().isEmpty()) {
+            return;
+        }
+        if (skeletonBatchDisplaced) {
+            //a displacement was seen in this batch while placeholders still stood (the displacement arm returned
+            //then), and the batch drained through ADOPTION instead - the repair is still owed, exactly as the
+            //displacement arm would have taken it. reapplyRegionsIfSkeletonMode() clears the licence and flags.
+            reapplyRegionsIfSkeletonMode();
             return;
         }
         skeletonMode = false;
@@ -330,6 +347,7 @@ public class ContentPane {
         //the licence lives exactly as long as the placeholders it was armed for. A view the user opens minutes into a
         //session must not reset the dividers they have moved in the meantime.
         skeletonMode = false;
+        skeletonBatchDisplaced = false;
         if (regionsReapplyQueued) {
             return;
         }
@@ -581,6 +599,7 @@ public class ContentPane {
                     final int displaced = removeRegionPlaceholders(location, view);
                     addView(view, location);
                     if (displaced > 0) {
+                        skeletonBatchDisplaced |= skeletonMode;
                         reapplyRegionsIfSkeletonMode();
                     }
                     returnView = view;
@@ -589,6 +608,7 @@ public class ContentPane {
                 final int displaced = removeRegionPlaceholders(location, view);
                 addView(view, location);
                 if (displaced > 0) {
+                    skeletonBatchDisplaced |= skeletonMode;
                     reapplyRegionsIfSkeletonMode();
                 }
                 returnView = view;
