@@ -2,6 +2,7 @@ package de.invesdwin.context.client.swing.layout;
 
 import java.io.File;
 import java.util.Map;
+import java.util.concurrent.Callable;
 
 import javax.annotation.concurrent.NotThreadSafe;
 import javax.swing.JMenuItem;
@@ -17,6 +18,7 @@ import de.invesdwin.context.client.swing.api.hook.RichApplicationHookManager;
 import de.invesdwin.context.client.swing.api.guiservice.NamedLayouts;
 import de.invesdwin.context.client.swing.api.guiservice.PersistentLayoutManager;
 import de.invesdwin.context.client.swing.api.view.PlaceholderView;
+import de.invesdwin.context.client.swing.api.view.listener.ViewListenerSupport;
 import de.invesdwin.context.client.swing.frame.RichApplicationProperties;
 import de.invesdwin.context.client.swing.frame.content.ContentPaneView;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
@@ -99,15 +101,26 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     private static final class IdKeepingTestModelView extends TestModelView {
 
         private final String id;
+        private final String explicitTitle;
 
         private IdKeepingTestModelView(final String id) {
+            this(id, null);
+        }
+
+        private IdKeepingTestModelView(final String id, final String explicitTitle) {
             super(new TestModel(id));
             this.id = id;
+            this.explicitTitle = explicitTitle;
         }
 
         @Override
         public String getId() {
             return id;
+        }
+
+        @Override
+        public String getTitle() {
+            return explicitTitle != null ? explicitTitle : super.getTitle();
         }
 
     }
@@ -161,8 +174,15 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         });
     }
 
-    private TestModelView show(final String id, final WorkingAreaLocation region) {
-        return contentPane.showView(new IdKeepingTestModelView(id), region);
+    private TestModelView show(final String id, final WorkingAreaLocation region) throws Exception {
+        return EventDispatchThreadUtil.invokeAndWait(
+                (Callable<TestModelView>) () -> contentPane.showView(new IdKeepingTestModelView(id), region));
+    }
+
+    private TestModelView showTitled(final String id, final String title, final WorkingAreaLocation region)
+            throws Exception {
+        return EventDispatchThreadUtil.invokeAndWait(
+                (Callable<TestModelView>) () -> contentPane.showView(new IdKeepingTestModelView(id, title), region));
     }
 
     private boolean isSlotOpen(final String id) throws Exception {
@@ -171,15 +191,6 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             slotOpen[0] = contentPane.findView(id) instanceof PlaceholderView;
         });
         return slotOpen[0];
-    }
-
-    private void awaitNoSlot(final String id) throws Exception {
-        final long deadline = FDateMillis.nowMillis() + 5000L;
-        while (isSlotOpen(id) && FDateMillis.nowMillis() < deadline) {
-            Thread.sleep(25);
-        }
-        Assertions.assertThat(Boolean.valueOf(isSlotOpen(id)))
-                .as("[" + id + "] is not left standing as a placeholder").isFalse();
     }
 
 
@@ -200,6 +211,90 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             final String xml = Files.readFileToString(layoutFile);
             Assertions.assertThat(xml.split("<placeholder>").length - 1)
                     .as("the written tree names every dockable so restore can rebind it").isGreaterThanOrEqualTo(3);
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * A restored placeholder shows the open view's saved short title instead of dumping the raw composite id, through
+     * the auxiliary title map written beside the layout tree. The raw id remains the binding key and stays in the tab
+     * and panel tooltip.
+     */
+    @Test
+    public void aSavedViewTitleLabelsItsRestoredSlotInsteadOfItsRawId() throws Exception {
+        startFromAnEmptyStation();
+        final String chartId = "TradingChartView - ChartViewImpl - main - INV_PerformanceTraderInnerStrategy"
+                + " - AVirtualDelegateBroker[AVirtualDelegateBroker[IBTRADES_HistoricalVirtualRun_PT:TESIBIQ_1:DEFAULT]]";
+        final String shortTitle = "Support Reverse (FIVE_MINS)";
+        showTitled(chartId, shortTitle, WorkingAreaLocation.Center);
+        final File layoutFile = File.createTempFile("client-swing-saved-title", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final Map<String, String> titles = PersistentLayoutManager.extractViewTitles(layoutFile);
+            Assertions.assertThat(titles).as("the save puts each open view's short title beside the tree")
+                    .containsEntry(chartId, shortTitle);
+            Assertions.assertThat(PlaceholderView.displayName(chartId))
+                    .as("the deterministic fallback differs from the saved title, so this cell pins which one wins")
+                    .isEqualTo("Main");
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final PlaceholderView placeholder = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<PlaceholderView>) () -> (PlaceholderView) contentPane.findView(chartId));
+            Assertions.assertThat(placeholder).as("the saved title maps a slot for the composite id").isNotNull();
+            Assertions.assertThat(placeholder.getTitle()).as("the tab reads the saved short title")
+                    .isEqualTo(PlaceholderView.capForTab(shortTitle));
+            Assertions.assertThat(placeholder.getDockableUniqueId()).as("the raw id remains the binding key")
+                    .isEqualTo(chartId);
+            Assertions.assertThat(placeholder.getDescription()).as("the tooltip keeps the short title and the raw id")
+                    .contains(shortTitle).contains(chartId);
+            Assertions.assertThat(placeholder.getDescription()).as("the humanised composite dump is gone")
+                    .doesNotContain("Trading Chart View Chart View Impl")
+                    .doesNotContain("Performance Trader Inner Strategy");
+
+            //an autosave while the slot is still waiting must keep the friendly title instead of downgrading it to
+            //the fallback or dropping the metadata before the real view arrives
+            final File waitingSave = File.createTempFile("client-swing-saved-title-waiting", ".xml");
+            Assertions.assertThat(Boolean.valueOf(waitingSave.delete())).isTrue();
+            try {
+                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(waitingSave));
+                Assertions.assertThat(PersistentLayoutManager.extractViewTitles(waitingSave).get(chartId))
+                        .as("a save over a waiting placeholder keeps its saved short title")
+                        .isEqualTo(shortTitle);
+            } finally {
+                waitingSave.delete();
+            }
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * The title map crosses XML escaping unchanged: a saved title containing markup or ampersands comes back as the
+     * same text and no tag survives into the Swing body label; the raw id still stays in the tooltip escaped.
+     */
+    @Test
+    public void aSavedViewTitleRoundTripsEscapedXmlMarkup() throws Exception {
+        startFromAnEmptyStation();
+        final String id = "ViewWithHostileTitle";
+        final String hostileTitle = "R&D <panel> & \"quote\"";
+        showTitled(id, hostileTitle, WorkingAreaLocation.Center);
+        final File layoutFile = File.createTempFile("client-swing-hostile-title", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(PersistentLayoutManager.extractViewTitles(layoutFile).get(id))
+                    .as("the escaped attribute reads back as the original title").isEqualTo(hostileTitle);
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final PlaceholderView placeholder = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<PlaceholderView>) () -> (PlaceholderView) contentPane.findView(id));
+            Assertions.assertThat(placeholder.getDescription()).as("the tooltip escapes markup at the source")
+                    .contains("R&amp;D &lt;panel&gt;").doesNotContain("<panel>");
+            Assertions.assertThat(placeholder.getTitle()).as("the tab text is the decoded human title")
+                    .isEqualTo(PlaceholderView.capForTab(hostileTitle));
         } finally {
             layoutFile.delete();
         }
@@ -259,6 +354,34 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     + DockingTestMeasurements.describe(before) + " after" + DockingTestMeasurements.describe(after)).isEqualTo(before);
         } finally {
             staleFile.delete();
+        }
+    }
+
+    /**
+     * Files written by the previous model version are irrelevant now: they are ignored before any view is closed
+     * and the programmed regions keep owning the frame. No migration is attempted.
+     */
+    @Test
+    public void aLayoutStampedWithThePreviousVersionIsIgnored() throws Exception {
+        startFromAnEmptyStation();
+        final TestModelView chart = show("chart", WorkingAreaLocation.Center);
+        final Map<String, String> before = DockingTestMeasurements.sizesOf(chart);
+        Assertions.assertThat(before).as("one view placed before the old file").hasSize(1);
+        final File oldFile = File.createTempFile("client-swing-previous-version", ".xml");
+        try {
+            Files.writeStringToFile(oldFile, "<?xml version='1.0'?>\n<root>\n"
+                    + "\t<invesdwinLayoutVersion version=\"2\"/>\n</root>\n");
+            Assertions.assertThat(PersistentLayoutManager.readVersionStamp(oldFile)).as("the old stamp is readable")
+                    .isEqualTo(2);
+            final boolean[] restored = new boolean[1];
+            EventDispatchThreadUtil.invokeAndWait(() -> restored[0] = layoutManager().restoreLayout(oldFile));
+            Assertions.assertThat(Boolean.valueOf(restored[0])).as("the old layout is ignored").isFalse();
+            Assertions.assertThat(Boolean.valueOf(contentPaneView.isProgrammedRegionLayout()))
+                    .as("the programmed regions still own the frame").isTrue();
+            Assertions.assertThat(DockingTestMeasurements.sizesOf(chart))
+                    .as("the running view was not touched by the ignored file").isEqualTo(before);
+        } finally {
+            oldFile.delete();
         }
     }
 
@@ -444,6 +567,70 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     ).isLessThan(widthOf(south));
             Assertions.assertThat(heightOf(south)).as("the south region stays a strip under the row above it (south="
                     + south + ", centre=" + centre + ")").isLessThan(heightOf(centre));
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * Reset Layout loads the default arrangement, not the restored slots: it drops the placeholders the saved file
+     * put in, keeps the real views that are open, and composes them back into their programmed regions.
+     */
+    @Test
+    public void resetDropsRestoredSlotsAndKeepsRealViews() throws Exception {
+        startFromAnEmptyStation();
+        final TestModelView chart = show("chart", WorkingAreaLocation.Center);
+        final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
+        Assertions.assertThat(DockingTestMeasurements.sizesOf(chart, orderDetails)).hasSize(2);
+        final File layoutFile = File.createTempFile("client-swing-reset-slots", ".xml");
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart"))).as("the restored chart slot stands").isTrue();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("orderDetails")))
+                    .as("the restored order details slot stands").isTrue();
+            final TestModelView chartAgain = show("chart", WorkingAreaLocation.Center);
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart"))).as("the real chart adopted its slot")
+                    .isFalse();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("orderDetails")))
+                    .as("the unarrived order details slot is still a placeholder").isTrue();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().resetLayout(layoutFile));
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("orderDetails")))
+                    .as("reset drops the restored slot").isFalse();
+            Assertions.assertThat(Boolean.valueOf(contentPane.containsView(chartAgain)))
+                    .as("reset keeps the real view open").isTrue();
+            Assertions.assertThat(Boolean.valueOf(contentPane.containsView(chart)))
+                    .as("the previous chart instance was closed when the real view arrived").isFalse();
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * A layout load closes the pre-existing views through the content pane; close listeners can see that the close is
+     * programmatic (not a user decision), while a normal removal reports the opposite.
+     */
+    @Test
+    public void aLayoutReloadIsVisibleToCloseListeners() throws Exception {
+        startFromAnEmptyStation();
+        final TestModelView chart = show("chart", WorkingAreaLocation.Center);
+        final File layoutFile = File.createTempFile("client-swing-reload-flag", ".xml");
+        final boolean[] reloadingDuringClose = new boolean[1];
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            chart.registerViewListener(new ViewListenerSupport() {
+                @Override
+                public void onClose() {
+                    reloadingDuringClose[0] = contentPane.isReloadingLayout();
+                }
+            });
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            Assertions.assertThat(Boolean.valueOf(reloadingDuringClose[0]))
+                    .as("the close callback runs inside the layout reload window").isTrue();
+            Assertions.assertThat(Boolean.valueOf(contentPane.isReloadingLayout()))
+                    .as("the reload window is closed again after the load").isFalse();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart"))).as("the file slot stands").isTrue();
         } finally {
             layoutFile.delete();
         }
@@ -879,13 +1066,13 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     }
 
     /**
-     * A named layout applied over a session whose views are already open must not tear those views out and leave a
-     * placeholder in their place. The restore pre-creates a slot per recorded id, and the content area recognises the
-     * collision with a live view of the same id and keeps the live one. Pinned by geometry and by the absence of open
-     * placeholders, because "a tab with the same title" would also be true of a placeholder.
+     * A layout applied over a session whose views are already open loads its own slots instead of keeping the views
+     * that were active before it: every pre-existing view and placeholder is closed first and the file's own
+     * placeholders stand in their place. Pinned by absence of the old views, presence of the file's slots and their
+     * saved geometry.
      */
     @Test
-    public void applyingALayoutOverAnOpenSessionKeepsTheViewsThatAreOpen() throws Exception {
+    public void applyingALayoutOverAnOpenSessionLoadsItsOwnSlotsInsteadOfKeepingTheViews() throws Exception {
         startFromAnEmptyStation();
         final TestModelView chart = show("chart", WorkingAreaLocation.Center);
         final TestModelView orderDetails = show("orderDetails", WorkingAreaLocation.East);
@@ -898,12 +1085,32 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveNamedLayout(name, false));
             EventDispatchThreadUtil.invokeAndWait(() -> applied[0] = layoutManager().applyNamedLayout(name, false));
             Assertions.assertThat(Boolean.valueOf(applied[0])).as("the apply went through").isTrue();
-            awaitNoSlot("chart");
-            awaitNoSlot("orderDetails");
-            final Map<String, String> after = DockingTestMeasurements.sizesOf(chart, orderDetails);
-            Assertions.assertThat(after).as("the same two views in the same places; before"
-                    + DockingTestMeasurements.describe(before) + " after" + DockingTestMeasurements.describe(after))
-                    .isEqualTo(before);
+            final boolean[] oldOpen = new boolean[2];
+            final boolean[] slotsOpen = new boolean[2];
+            EventDispatchThreadUtil.invokeAndWait(() -> {
+                oldOpen[0] = contentPane.containsView(chart);
+                oldOpen[1] = contentPane.containsView(orderDetails);
+                slotsOpen[0] = contentPane.findView("chart") instanceof PlaceholderView;
+                slotsOpen[1] = contentPane.findView("orderDetails") instanceof PlaceholderView;
+            });
+            Assertions.assertThat(Boolean.valueOf(oldOpen[0])).as("the pre-existing chart view is closed by the load")
+                    .isFalse();
+            Assertions.assertThat(Boolean.valueOf(oldOpen[1]))
+                    .as("the pre-existing order details view is closed by the load").isFalse();
+            Assertions.assertThat(chart.getDockable()).as("the old chart no longer owns a dockable").isNull();
+            Assertions.assertThat(Boolean.valueOf(slotsOpen[0])).as("the file's chart slot stands").isTrue();
+            Assertions.assertThat(Boolean.valueOf(slotsOpen[1])).as("the file's order details slot stands").isTrue();
+            final Map<String, String> after = DockingTestMeasurements.sizesOf(contentPane.findView("chart"),
+                    contentPane.findView("orderDetails"));
+            Assertions.assertThat(after).as("the loaded slots stand in the saved regions" + DockingTestMeasurements.describe(after)).hasSize(2);
+            for (final String id : before.keySet()) {
+                Assertions.assertThat(areaOf(after.get(id)))
+                        .as("[" + id + "] slot area within the settle tolerance of the saved geometry; before"
+                                + DockingTestMeasurements.describe(before) + " after"
+                                + DockingTestMeasurements.describe(after))
+                        .isCloseTo(areaOf(before.get(id)),
+                                org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
+            }
         } finally {
             target.delete();
         }
@@ -911,21 +1118,18 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
 
 
     /**
-     * What the running-session drop actually costs, pinned instead of assumed. A slot for a view this session has not
-     * opened yet is dropped once the apply's fill pass leaves it unclaimed - so the view cannot adopt the region the
-     * file recorded for it. It must still open, and into its programmed region, and the session must still be able to
-     * save afterwards. That is the trade, and it is only honest if a cell says what the dropped slot does and does
-     * not buy.
+     * A layout applied to a running session loads the file's own slots and keeps them for late arrivals: a view named
+     * by the file that arrives afterwards adopts the slot the file recorded, with the same region as the session that
+     * wrote the file, and the session can save afterwards. No cleanup drops the slots a fill pass did not claim.
      */
     @Test
-    public void aViewArrivingAfterAMidSessionApplyStillGetsItsProgrammedRegion() throws Exception {
+    public void aViewArrivingAfterAMidSessionApplyAdoptsItsRestoredSlot() throws Exception {
         //control: the pair as one session places and saves it
         startFromAnEmptyStation();
         final TestModelView controlChart = show("chart", WorkingAreaLocation.Center);
         final TestModelView controlLate = show("positionManager", WorkingAreaLocation.South);
         final Map<String, String> controlSizes = DockingTestMeasurements.sizesOf(controlChart, controlLate);
         final long controlSouth = areaOf(controlSizes.get("positionManager"));
-        final long controlCentre = areaOf(controlSizes.get("chart"));
         Assertions.assertThat(Long.valueOf(controlSouth)).as("the control south strip has an area").isPositive();
 
         final File file = File.createTempFile("client-swing-apply-then-arrive", ".xml");
@@ -935,11 +1139,14 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             //the file DOES record positionManager, because it was open when the arrangement was written
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(file));
             startFromAnEmptyStation();
-            //a running session that has only the chart open applies it: the south slot has nothing to receive it yet
+            //a running session that has only the chart open applies it: the chart is replaced by the file's slots
             show("chart", WorkingAreaLocation.Center);
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
-            awaitNoSlot("positionManager");
-            //the view that the file names arrives only afterwards
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
+                    .as("the apply loads its own chart slot").isTrue();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
+                    .as("the apply keeps the file's south slot for its late view").isTrue();
+            //the view that the file names arrives only afterwards and adopts its slot
             final TestModelView late = show("positionManager", WorkingAreaLocation.South);
             final Map<String, String> afterSizes = DockingTestMeasurements.sizesOf(late);
             final long lateSouth = areaOf(afterSizes.get("positionManager"));
@@ -950,10 +1157,10 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     .isCloseTo(Long.valueOf(controlSouth),
                             org.assertj.core.api.Assertions.within(SETTLE_AREA_TOLERANCE_PX2));
             Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
-                    .as("and no placeholder is left standing for it").isFalse();
-            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayoutAtomically(afterApply, "after the drop"));
+                    .as("the late view adopted the slot, so no placeholder is left standing for it").isFalse();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayoutAtomically(afterApply, "after adoption"));
             Assertions.assertThat(Boolean.valueOf(afterApply.isFile()))
-                    .as("and the session can save again - the point of dropping the slot").isTrue();
+                    .as("and the session can save afterwards").isTrue();
         } finally {
             file.delete();
             afterApply.delete();
@@ -961,13 +1168,12 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     }
 
     /**
-     * The same file, two moments: at a start the slots the file names stay open until their views arrive - that is what
-     * the placeholder pass exists for - and in a running session a slot the fill pass leaves unclaimed is dropped so a
-     * preview for a view this session will never open does not stay on screen. Pinned as a pair: the difference between
-     * the two is the whole policy.
+     * The same file, two moments: a start and a running-session apply both load the file's own slots, and the file's
+     * slots stay until their views arrive. The running-session apply closes the view that was already open and puts the
+     * file's slots in its place instead of keeping the pre-existing view active beside them.
      */
     @Test
-    public void aStartKeepsTheSlotsAFilledSessionWouldDrop() throws Exception {
+    public void aRunningSessionApplyLoadsTheFileSlotsInsteadOfKeepingTheOpenView() throws Exception {
         startFromAnEmptyStation();
         show("chart", WorkingAreaLocation.Center);
         show("positionManager", WorkingAreaLocation.South);
@@ -979,18 +1185,25 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             //first: the start case, nothing open when the file is applied
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
             Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
-                    .as("a start keeps the slots the file named until their views arrive").isTrue();
+                    .as("a start loads the chart slot").isTrue();
             Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
                     .as("both file-named slots stand open").isTrue();
 
             //then: the running-session case, one view already on screen when the same file is applied again
-            show("chart", WorkingAreaLocation.Center);
+            final TestModelView chart = show("chart", WorkingAreaLocation.Center);
             Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
                     .as("the chart took its slot back").isFalse();
             Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
                     .as("the other is still a restored slot").isTrue();
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(file));
-            awaitNoSlot("positionManager");
+            final boolean[] chartStillOpen = new boolean[1];
+            EventDispatchThreadUtil.invokeAndWait(() -> chartStillOpen[0] = contentPane.containsView(chart));
+            Assertions.assertThat(Boolean.valueOf(chartStillOpen[0]))
+                    .as("the pre-existing chart view is closed by the running-session load").isFalse();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("chart")))
+                    .as("the file's own chart slot stands in its place").isTrue();
+            Assertions.assertThat(Boolean.valueOf(isSlotOpen("positionManager")))
+                    .as("the file's south slot is loaded as well").isTrue();
         } finally {
             file.delete();
         }
