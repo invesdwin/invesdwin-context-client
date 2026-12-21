@@ -101,15 +101,26 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
     private static final class IdKeepingTestModelView extends TestModelView {
 
         private final String id;
+        private final String explicitTitle;
 
         private IdKeepingTestModelView(final String id) {
+            this(id, null);
+        }
+
+        private IdKeepingTestModelView(final String id, final String explicitTitle) {
             super(new TestModel(id));
             this.id = id;
+            this.explicitTitle = explicitTitle;
         }
 
         @Override
         public String getId() {
             return id;
+        }
+
+        @Override
+        public String getTitle() {
+            return explicitTitle != null ? explicitTitle : super.getTitle();
         }
 
     }
@@ -168,6 +179,12 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                 (Callable<TestModelView>) () -> contentPane.showView(new IdKeepingTestModelView(id), region));
     }
 
+    private TestModelView showTitled(final String id, final String title, final WorkingAreaLocation region)
+            throws Exception {
+        return EventDispatchThreadUtil.invokeAndWait(
+                (Callable<TestModelView>) () -> contentPane.showView(new IdKeepingTestModelView(id, title), region));
+    }
+
     private boolean isSlotOpen(final String id) throws Exception {
         final boolean[] slotOpen = new boolean[1];
         EventDispatchThreadUtil.invokeAndWait(() -> {
@@ -194,6 +211,90 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
             final String xml = Files.readFileToString(layoutFile);
             Assertions.assertThat(xml.split("<placeholder>").length - 1)
                     .as("the written tree names every dockable so restore can rebind it").isGreaterThanOrEqualTo(3);
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * A restored placeholder shows the open view's saved short title instead of dumping the raw composite id, through
+     * the auxiliary title map written beside the layout tree. The raw id remains the binding key and stays in the tab
+     * and panel tooltip.
+     */
+    @Test
+    public void aSavedViewTitleLabelsItsRestoredSlotInsteadOfItsRawId() throws Exception {
+        startFromAnEmptyStation();
+        final String chartId = "TradingChartView - ChartViewImpl - main - INV_PerformanceTraderInnerStrategy"
+                + " - AVirtualDelegateBroker[AVirtualDelegateBroker[IBTRADES_HistoricalVirtualRun_PT:TESIBIQ_1:DEFAULT]]";
+        final String shortTitle = "Support Reverse (FIVE_MINS)";
+        showTitled(chartId, shortTitle, WorkingAreaLocation.Center);
+        final File layoutFile = File.createTempFile("client-swing-saved-title", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            final Map<String, String> titles = PersistentLayoutManager.extractViewTitles(layoutFile);
+            Assertions.assertThat(titles).as("the save puts each open view's short title beside the tree")
+                    .containsEntry(chartId, shortTitle);
+            Assertions.assertThat(PlaceholderView.displayName(chartId))
+                    .as("the deterministic fallback differs from the saved title, so this cell pins which one wins")
+                    .isEqualTo("Main");
+
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final PlaceholderView placeholder = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<PlaceholderView>) () -> (PlaceholderView) contentPane.findView(chartId));
+            Assertions.assertThat(placeholder).as("the saved title maps a slot for the composite id").isNotNull();
+            Assertions.assertThat(placeholder.getTitle()).as("the tab reads the saved short title")
+                    .isEqualTo(PlaceholderView.capForTab(shortTitle));
+            Assertions.assertThat(placeholder.getDockableUniqueId()).as("the raw id remains the binding key")
+                    .isEqualTo(chartId);
+            Assertions.assertThat(placeholder.getDescription()).as("the tooltip keeps the short title and the raw id")
+                    .contains(shortTitle).contains(chartId);
+            Assertions.assertThat(placeholder.getDescription()).as("the humanised composite dump is gone")
+                    .doesNotContain("Trading Chart View Chart View Impl")
+                    .doesNotContain("Performance Trader Inner Strategy");
+
+            //an autosave while the slot is still waiting must keep the friendly title instead of downgrading it to
+            //the fallback or dropping the metadata before the real view arrives
+            final File waitingSave = File.createTempFile("client-swing-saved-title-waiting", ".xml");
+            Assertions.assertThat(Boolean.valueOf(waitingSave.delete())).isTrue();
+            try {
+                EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(waitingSave));
+                Assertions.assertThat(PersistentLayoutManager.extractViewTitles(waitingSave).get(chartId))
+                        .as("a save over a waiting placeholder keeps its saved short title")
+                        .isEqualTo(shortTitle);
+            } finally {
+                waitingSave.delete();
+            }
+        } finally {
+            layoutFile.delete();
+        }
+    }
+
+    /**
+     * The title map crosses XML escaping unchanged: a saved title containing markup or ampersands comes back as the
+     * same text and no tag survives into the Swing body label; the raw id still stays in the tooltip escaped.
+     */
+    @Test
+    public void aSavedViewTitleRoundTripsEscapedXmlMarkup() throws Exception {
+        startFromAnEmptyStation();
+        final String id = "ViewWithHostileTitle";
+        final String hostileTitle = "R&D <panel> & \"quote\"";
+        showTitled(id, hostileTitle, WorkingAreaLocation.Center);
+        final File layoutFile = File.createTempFile("client-swing-hostile-title", ".xml");
+        Assertions.assertThat(Boolean.valueOf(layoutFile.delete())).isTrue();
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(PersistentLayoutManager.extractViewTitles(layoutFile).get(id))
+                    .as("the escaped attribute reads back as the original title").isEqualTo(hostileTitle);
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().restoreLayout(layoutFile));
+            final PlaceholderView placeholder = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<PlaceholderView>) () -> (PlaceholderView) contentPane.findView(id));
+            Assertions.assertThat(placeholder.getDescription()).as("the tooltip escapes markup at the source")
+                    .contains("R&amp;D &lt;panel&gt;").doesNotContain("<panel>");
+            Assertions.assertThat(placeholder.getTitle()).as("the tab text is the decoded human title")
+                    .isEqualTo(PlaceholderView.capForTab(hostileTitle));
         } finally {
             layoutFile.delete();
         }

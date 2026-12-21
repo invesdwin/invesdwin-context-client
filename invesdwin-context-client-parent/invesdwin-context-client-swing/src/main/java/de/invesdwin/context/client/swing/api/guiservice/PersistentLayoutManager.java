@@ -8,6 +8,7 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -41,6 +42,7 @@ import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaRegionLayout;
 import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
+import de.invesdwin.util.collections.Collections;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.concurrent.Executors;
 import de.invesdwin.util.concurrent.WrappedScheduledExecutorService;
@@ -116,6 +118,15 @@ public class PersistentLayoutManager {
     private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
     private static final String VERSION_ATTRIBUTE_NAME = "version";
     /**
+     * The short human title a real view displayed when the layout was saved. A restored placeholder reads it so it can
+     * present the user-facing name immediately instead of a long technical dockable id; the framework ignores this
+     * auxiliary root child just as it ignores {@code invesdwinLayoutVersion}, and the raw id stays in the tooltip.
+     */
+    private static final String TITLES_ELEMENT_NAME = "invesdwinViewTitles";
+    private static final String TITLE_ELEMENT_NAME = "invesdwinViewTitle";
+    private static final String TITLE_ID_ATTRIBUTE_NAME = "id";
+    private static final String TITLE_TEXT_ATTRIBUTE_NAME = "title";
+    /**
      * The framework path a single dockable's placeholder element carries (CPlaceholderStrategy writes
      * dock.single.&lt;encoded id&gt;).
      */
@@ -189,11 +200,15 @@ public class PersistentLayoutManager {
             //The docking tree belongs to the EDT, and the periodic pass reaches a save from a pool thread, so the
             //framework call hops instead of assuming the caller's thread. On the EDT this is a direct call.
             final IOException[] writeError = new IOException[1];
+            final Map<String, String> viewTitles = ILockCollectionFactory.getInstance(true).newLinkedMap();
             EventDispatchThreadUtil.invokeAndWait(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         contentPaneView.getControl().writeXML(layoutFile);
+                        //A restore shows the file's placeholders before the real views exist; carrying the open views'
+                        //short titles beside the tree is what lets the placeholder look like the view that will arrive.
+                        viewTitles.putAll(contentPane.visibleViewTitles());
                     } catch (final IOException e) {
                         //carried back so this method's own catch still sees the framework's exception type
                         writeError[0] = e;
@@ -204,6 +219,7 @@ public class PersistentLayoutManager {
                 throw writeError[0];
             }
             writeVersionStamp(layoutFile);
+            writeViewTitles(layoutFile, viewTitles);
             LOG.info("Layout written to [%s], [%s] bytes, version [%s].", layoutFile.getAbsolutePath(),
                     layoutFile.length(), LAYOUT_VERSION);
             return true;
@@ -506,7 +522,7 @@ public class PersistentLayoutManager {
             //the layout brings its own slots: close what stood before so no pre-existing view or placeholder survives
             //the load beside or instead of the file's own slots
             contentPane.resetForLayoutReload();
-            showRestorePlaceholders(placeholders);
+            showRestorePlaceholders(placeholders, extractViewTitles(layoutFile));
             //a view that has not arrived yet keeps its slot in the tree instead of having it purged, so the real view can
             //still take the region the file recorded for it
             contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
@@ -527,9 +543,9 @@ public class PersistentLayoutManager {
         }
     }
 
-    private void showRestorePlaceholders(final Set<String> placeholders) {
+    private void showRestorePlaceholders(final Set<String> placeholders, final Map<String, String> viewTitles) {
         for (final String placeholder : placeholders) {
-            final PlaceholderView placeholderView = new PlaceholderView(placeholder);
+            final PlaceholderView placeholderView = new PlaceholderView(placeholder, viewTitles.get(placeholder));
             contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
         }
     }
@@ -883,6 +899,85 @@ public class PersistentLayoutManager {
         } catch (final Exception e) {
             return 0;
         }
+    }
+
+    /**
+     * Writes the open views' short human titles beside the framework tree: one
+     * {@code <invesdwinViewTitle id="..." title="..."/>} per view under {@code <invesdwinViewTitles>}. The auxiliary
+     * root child is ignored by DockingFrames just like the version stamp, and a restore reads it back so placeholders
+     * show a short human name rather than the raw composite id. Entries are sorted by id so repeated saves of the same
+     * screen produce stable metadata.
+     */
+    private static void writeViewTitles(final File layoutFile, final Map<String, String> viewTitles) {
+        if (layoutFile == null || viewTitles == null || viewTitles.isEmpty()) {
+            return;
+        }
+        try {
+            final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder builder = factory.newDocumentBuilder();
+            final Document doc = builder.parse(layoutFile);
+            doc.getDocumentElement().normalize();
+            final NodeList existingContainers = doc.getElementsByTagName(TITLES_ELEMENT_NAME);
+            for (int i = existingContainers.getLength() - 1; i >= 0; i--) {
+                existingContainers.item(i).getParentNode().removeChild(existingContainers.item(i));
+            }
+            final NodeList existingTitles = doc.getElementsByTagName(TITLE_ELEMENT_NAME);
+            for (int i = existingTitles.getLength() - 1; i >= 0; i--) {
+                existingTitles.item(i).getParentNode().removeChild(existingTitles.item(i));
+            }
+            final Element container = doc.createElement(TITLES_ELEMENT_NAME);
+            final List<String> ids = new ArrayList<>(viewTitles.keySet());
+            Collections.sort(ids);
+            for (final String id : ids) {
+                final String title = viewTitles.get(id);
+                if (id == null || title == null || title.isEmpty()) {
+                    continue;
+                }
+                final Element titleElement = doc.createElement(TITLE_ELEMENT_NAME);
+                titleElement.setAttribute(TITLE_ID_ATTRIBUTE_NAME, id);
+                titleElement.setAttribute(TITLE_TEXT_ATTRIBUTE_NAME, title);
+                container.appendChild(titleElement);
+            }
+            if (container.hasChildNodes()) {
+                doc.getDocumentElement().appendChild(container);
+            }
+            TransformerFactory.newInstance().newTransformer().transform(new DOMSource(doc),
+                    new StreamResult(layoutFile));
+        } catch (final Exception e) {
+            Err.process(e);
+        }
+    }
+
+    /**
+     * Reads back the short human titles written by {@link #writeViewTitles}. A file without the auxiliary metadata (a
+     * hand-written test or a manually edited fixture) answers an empty map, and each placeholder falls back to the
+     * deterministic short name derived from its raw id. Public because the cells pin that saved metadata crosses the
+     * save and restore seam.
+     */
+    public static Map<String, String> extractViewTitles(final File layoutFile) {
+        final Map<String, String> result = ILockCollectionFactory.getInstance(true).newLinkedMap();
+        try {
+            final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder builder = factory.newDocumentBuilder();
+            final Document doc = builder.parse(layoutFile);
+            doc.getDocumentElement().normalize();
+            final NodeList nodes = doc.getElementsByTagName(TITLE_ELEMENT_NAME);
+            for (int i = 0; i < nodes.getLength(); i++) {
+                final Node node = nodes.item(i);
+                if (!(node instanceof Element)) {
+                    continue;
+                }
+                final Element titleElement = (Element) node;
+                final String id = titleElement.getAttribute(TITLE_ID_ATTRIBUTE_NAME);
+                final String title = titleElement.getAttribute(TITLE_TEXT_ATTRIBUTE_NAME);
+                if (!id.isEmpty() && !title.isEmpty()) {
+                    result.put(id, title);
+                }
+            }
+        } catch (final Exception e) {
+            return result;
+        }
+        return result;
     }
 
     /**

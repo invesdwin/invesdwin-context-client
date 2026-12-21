@@ -197,8 +197,11 @@ public class RestoredPlaceholderTest extends ATest {
             final ContentPaneDockable reserved = (ContentPaneDockable) placeholder.getDockable();
             final String reservedTitle = reserved.getTitleText();
             final String reservedToolTip = reserved.getTitleToolTip();
-            final String expectedReservedTitle = PlaceholderView.capForTab(PlaceholderView.displayName(mine));
-            Assertions.assertThat(reservedTitle).as("the restored slot shows its humanised id until the view arrives")
+            final String savedTitle = PersistentLayoutManager.extractViewTitles(layoutFile).get(mine);
+            Assertions.assertThat(savedTitle).as("the save wrote the open view's short title beside the tree").isNotNull();
+            final String expectedReservedTitle = PlaceholderView.capForTab(savedTitle);
+            Assertions.assertThat(reservedTitle)
+                    .as("the restored slot shows the saved short title, not a humanised composite id")
                     .isEqualTo(expectedReservedTitle);
             Assertions.assertThat(reservedToolTip).as("and its hover text describes the reservation")
                     .isEqualTo(placeholder.getDescription());
@@ -240,8 +243,6 @@ public class RestoredPlaceholderTest extends ATest {
             final String expectedTitle = arriving.getTitle() != null ? arriving.getTitle() : adopted.getUniqueId();
             Assertions.assertThat(adopted.getTitleText()).as("the tab text comes from the arriving view now")
                     .isEqualTo(expectedTitle);
-            Assertions.assertThat(adopted.getTitleText()).as("and is no longer the placeholder's title")
-                    .isNotEqualTo(reservedTitle);
             Assertions.assertThat(adopted.getTitleToolTip()).as("the hover text moved too")
                     .isNotEqualTo(reservedToolTip);
             Assertions.assertThat(adopted.getTitleIcon()).as("the reservation glyph is gone with the reservation")
@@ -282,8 +283,9 @@ public class RestoredPlaceholderTest extends ATest {
     }
 
     /**
-     * The presentation rules of a placeholder: the tab shows a humanised, tab-safe form of the id, the binding key stays
-     * the raw id {@code showView} matches on, and the body names what will arrive without leaking a composite id.
+     * The presentation rules of a placeholder: the tab shows a short human name, the binding key stays the raw id
+     * {@code showView} matches on, and the body names what will arrive without leaking a composite id. Without saved
+     * titles the fallback skips class and technical id segments and derives a short phrase from the title-bearing part.
      */
     @Test
     public void aPlaceholderHumanisesItsIdAndBindsByItsId() throws Exception {
@@ -295,8 +297,26 @@ public class RestoredPlaceholderTest extends ATest {
         Assertions.assertThat(PlaceholderView.displayName("Position-Manager"))
                 .as("a dash is a word boundary").isEqualTo("Position Manager");
         Assertions.assertThat(PlaceholderView.displayName("TradingChartView - ChartViewImpl - main"))
-                .as("a composite id is still readable - the humanised form is the fallback, not an error")
-                .isEqualTo("Trading Chart View Chart View Impl Main");
+                .as("class segments are dropped and the title-bearing segment remains")
+                .isEqualTo("Main");
+        Assertions.assertThat(PlaceholderView.displayName(
+                "TradingChartView - ChartViewImpl - Support Reverse ( FIVE MINS) - INV_PerformanceTraderInnerStrategy"
+                        + " - AVirtualDelegateBroker[AVirtualDelegateBroker[IBTRADES_HistoricalVirtualRun_PT:TESIBIQ_1:DEFAULT]]"))
+                .as("a chart composite falls back to its visible title, not its class or broker chain")
+                .isEqualTo("Support Reverse ( FIVE MINS)");
+        Assertions.assertThat(PlaceholderView.displayName(
+                "PointsOfInterestView - OrderDetailsPointsOfInterestOrder Details - INV_PeakSearch - IB"))
+                .as("a concatenated model name and title collapses to the repeated edge phrase")
+                .isEqualTo("Order Details");
+        Assertions.assertThat(PlaceholderView.displayName(
+                "PointsOfInterestView - StrategyDetailsPointsOfInterestStrategy Details - INV_PeakSearch - IB"))
+                .as("strategy details resolve the same way").isEqualTo("Strategy Details");
+        Assertions.assertThat(PlaceholderView.displayName(
+                "PositionManagerView - Position Manager - INV_PerformanceTraderInnerStrategy"
+                        + " - AVirtualDelegateBroker[foo]"))
+                .as("position manager keeps its human title").isEqualTo("Position Manager");
+        Assertions.assertThat(PlaceholderView.displayName("TradeAlertsView"))
+                .as("a single class-like id loses its View suffix").isEqualTo("Trade Alerts");
 
         final PlaceholderView placeholder = new PlaceholderView("orderDetails");
         Assertions.assertThat(placeholder.getId()).as("the raw id is the binding key").isEqualTo("orderDetails");
@@ -311,16 +331,37 @@ public class RestoredPlaceholderTest extends ATest {
         Assertions.assertThat(texts).as("the space names what will arrive, and prints no internal composite")
                 .containsExactly("Order Details", "waiting for this view");
 
-        //both words are written in the same ink: quietness comes from size, italic and the glyph, not from faded text
+        //both words are written in the same ink: quietness comes from weight, italics and the glyph, not from faded text
         final List<JLabel> words = new ArrayList<>();
         collectLabelsOfType(placeholder.getComponent(), words);
         Assertions.assertThat(Integer.valueOf(words.size())).as("the name and the caption are both text labels")
                 .isGreaterThanOrEqualTo(Integer.valueOf(2));
+        boolean boldNameFound = false;
+        boolean italicCaptionFound = false;
+        float nameSize = -1f;
+        float captionSize = -1f;
         for (final JLabel word : words) {
             Assertions.assertThat(word.getForeground())
                     .as("[" + word.getText() + "] is drawn in the theme's text colour, not a faded one")
                     .isEqualTo(UIManager.getColor("Label.foreground"));
+            if ("Order Details".equals(word.getText())) {
+                Assertions.assertThat(Boolean.valueOf(word.getFont().isBold()))
+                        .as("the short name is the primary ink and is bold").isTrue();
+                nameSize = word.getFont().getSize2D();
+                boldNameFound = true;
+            }
+            if ("waiting for this view".equals(word.getText())) {
+                Assertions.assertThat(Boolean.valueOf(word.getFont().isItalic()))
+                        .as("the caption is italic").isTrue();
+                captionSize = word.getFont().getSize2D();
+                italicCaptionFound = true;
+            }
         }
+        Assertions.assertThat(Boolean.valueOf(boldNameFound)).as("the name label was found").isTrue();
+        Assertions.assertThat(Boolean.valueOf(italicCaptionFound)).as("the caption label was found").isTrue();
+        Assertions.assertThat(Float.valueOf(captionSize))
+                .as("the italic caption is smaller than the bold name; name=" + nameSize + " caption=" + captionSize)
+                .isLessThan(Float.valueOf(nameSize));
     }
 
     private void collectText(final java.awt.Container container, final List<String> into) {
@@ -497,14 +538,17 @@ public class RestoredPlaceholderTest extends ATest {
     @Test
     public void thePlaceholderSaysWhatItReservesOnHover() throws Exception {
         startFromAnEmptyStation();
-        final String compositeId = "PointsOfInterestView - OrderDetailsPointsOfInterest - main - INV_PeakSearch - IB";
+        final String compositeId = "PointsOfInterestView - OrderDetailsPointsOfInterestOrder Details - INV_PeakSearch"
+                + " - IB";
         EventDispatchThreadUtil.invokeAndWait(() -> contentPane.showView(new PlaceholderView(compositeId),
                 WorkingAreaLocation.East, false));
         final PlaceholderView placeholder = (PlaceholderView) view(compositeId);
         Assertions.assertThat(placeholder).as("the placeholder is open").isNotNull();
+        Assertions.assertThat(placeholder.getTitle()).as("the tab carries the short human title")
+                .isEqualTo("Order Details");
 
         final String description = placeholder.getDescription();
-        Assertions.assertThat(description).as("the reservation sentence names the humanised label and the id a"
+        Assertions.assertThat(description).as("the reservation sentence names the short label and the id a"
                 + " support question needs").contains("Order Details").contains(compositeId);
         Assertions.assertThat(description).as("and it does not fall back to the dead resource-bundle key")
                 .doesNotContain("View.description");
@@ -605,54 +649,44 @@ public class RestoredPlaceholderTest extends ATest {
     }
 
     @Test
-    public void aCompositeSizedLabelIsCappedForTheTabAndWrappedForTheBody() throws InterruptedException {
-        //measured 2026-12-19 01:1x on a colleague's live session: two east tabs carrying composite-id titles
-        //collapsed the stacked leaf to an ~18 px sliver although the file recorded a 0.30 split - a tab is sized by its
-        //title, so the tab caps and the body wraps instead of clipping.
+    public void aCompositeIdFallsBackToAShortTitleCappedForTabAndBody() throws InterruptedException {
+        //measured 2026-12-19 01:1x on a colleague's live session: the body dumped a ten-line composite id and east tabs
+        //carrying composite-id titles collapsed the stacked leaf to an ~18 px sliver although the file recorded a 0.30
+        //split - the fallback short title names the view, the tab caps and the body wraps instead of printing the id.
         final String composite = "TradingChartView - ChartViewImpl - Support Reverse ( FIVE MINS) - INV_PerformanceTraderInnerStrategy"
                 + " - AVirtualDelegateBroker[AVirtualDelegateBroker[IBTRADES_HistoricalVirtualRun_PT:TESIBIQ_1:DEFAULT]]";
-        final String humanised = PlaceholderView.displayName(composite);
-        Assertions.assertThat(humanised.length()).as("the probe string really is tab-collapsing").isGreaterThan(120);
-        Assertions.assertThat(PlaceholderView.capForTab(humanised))
-                .as("tab title bounded, with the ellipsis saying the rest exists")
-                .hasSize(PlaceholderView.TAB_TITLE_MAX_CHARS)
-                .endsWith("…");
+        final String shortName = PlaceholderView.displayName(composite);
+        Assertions.assertThat(shortName).as("the fallback keeps only the title-bearing segment")
+                .isEqualTo("Support Reverse ( FIVE MINS)");
+        Assertions.assertThat(shortName).as("the raw technical segments stay out of the visible name")
+                .doesNotContain("TradingChartView").doesNotContain("ChartViewImpl").doesNotContain("INV_")
+                .doesNotContain("AVirtualDelegateBroker");
         Assertions.assertThat(PlaceholderView.capForTab("Trade Alerts")).isEqualTo("Trade Alerts");
         Assertions.assertThat(PlaceholderView.bodyText("Trade Alerts")).as("short names stay plain text")
                 .isEqualTo("Trade Alerts");
-        final String body = PlaceholderView.bodyText(humanised);
-        Assertions.assertThat(body).as("the full name stays readable in the body, not clipped at the panel edge")
-                .startsWith("<html").contains(humanised);
+        final String bodyName = PlaceholderView.capForBody(shortName);
+        final String body = PlaceholderView.bodyText(bodyName);
+        Assertions.assertThat(body).as("a 28-character body name wraps in its bounded column")
+                .startsWith("<html").contains(bodyName);
         final PlaceholderView space = new PlaceholderView(composite);
         Assertions.assertThat(space.getDockableUniqueId()).as("the binding key stays the raw composite id")
                 .isEqualTo(composite);
-        Assertions.assertThat(space.getTitle()).isEqualTo(PlaceholderView.capForTab(humanised));
+        Assertions.assertThat(space.getTitle()).isEqualTo(PlaceholderView.capForTab(shortName));
         Assertions.assertThat(space.getDescription()).as("hover text keeps the whole id on purpose")
-                .contains(composite);
+                .contains(composite).contains(shortName);
 
-        //the call site, not just the helper: the frame the placeholder builds must carry the wrapped label. AView's
-        //component is built on the EDT through initComponent; the label walk happens after.
-        final java.awt.Container panel = space.getComponent();
+        //the call site, not just the helper: the frame the placeholder builds must carry the wrapped short label, never
+        //the raw id in the body label
         final List<JLabel> labels = new ArrayList<>();
-        final java.util.Deque<java.awt.Container> stack = new java.util.ArrayDeque<>();
-        stack.push(panel);
-        while (!stack.isEmpty()) {
-            final java.awt.Container cur = stack.pop();
-            for (final java.awt.Component child : cur.getComponents()) {
-                if (child instanceof java.awt.Container) {
-                    stack.push((java.awt.Container) child);
-                }
-                if (child instanceof JLabel) {
-                    labels.add((JLabel) child);
-                }
-            }
-        }
+        collectLabelsOfType(space.getComponent(), labels);
         boolean wrappedBodyFound = false;
         for (final JLabel label : labels) {
             final String text = String.valueOf(label.getText());
-            if (text.startsWith("<html") && text.contains(humanised)) {
+            if (text.startsWith("<html") && text.contains(bodyName)) {
                 wrappedBodyFound = true;
             }
+            Assertions.assertThat(text).as("the visible labels never dump the composite id")
+                    .doesNotContain("TradingChartView").doesNotContain("AVirtualDelegateBroker");
         }
         Assertions.assertThat(Boolean.valueOf(wrappedBodyFound)).as("the body label goes through bodyText, not the raw name")
                 .isTrue();
@@ -661,12 +695,37 @@ public class RestoredPlaceholderTest extends ATest {
         int renderedWidth = -1;
         for (final JLabel label : labels) {
             final String text = String.valueOf(label.getText());
-            if (text.startsWith("<html") && text.contains(humanised)) {
+            if (text.startsWith("<html") && text.contains(bodyName)) {
                 renderedWidth = label.getPreferredSize().width;
             }
         }
         Assertions.assertThat(Integer.valueOf(renderedWidth)).as("the wrapped body is bounded to its 320 px column")
                 .isGreaterThan(Integer.valueOf(0)).isLessThanOrEqualTo(Integer.valueOf(340));
+
+        //a long saved title is ellipsised for tab and body while the tooltip keeps the whole phrase and the raw id
+        final String longTitle = "A very long saved view title that must be ellipsised in the body to keep narrow leaves"
+                + " readable and short";
+        final String cappedBodyName = PlaceholderView.capForBody(longTitle);
+        Assertions.assertThat(cappedBodyName).as("the body cap is bounded with an ellipsis")
+                .hasSize(PlaceholderView.BODY_NAME_MAX_CHARS).endsWith("…");
+        final PlaceholderView saved = new PlaceholderView("saved-long-id", longTitle);
+        Assertions.assertThat(saved.getTitle()).isEqualTo(PlaceholderView.capForTab(longTitle));
+        Assertions.assertThat(saved.getDescription()).as("the tooltip still carries the full saved title and raw id")
+                .contains(longTitle).contains("saved-long-id");
+        final List<JLabel> savedLabels = new ArrayList<>();
+        collectLabelsOfType(saved.getComponent(), savedLabels);
+        boolean cappedBodyFound = false;
+        for (final JLabel label : savedLabels) {
+            final String text = String.valueOf(label.getText());
+            if (text.startsWith("<html") && text.contains(cappedBodyName)) {
+                cappedBodyFound = true;
+            }
+            Assertions.assertThat(text).as("the body does not print the unchecked long title")
+                    .doesNotContain(longTitle);
+        }
+        Assertions.assertThat(Boolean.valueOf(cappedBodyFound)).as("the persisted long title is capped in the body")
+                .isTrue();
+
         //html entities: tag-like < and & in a label/id are escaped before the markup wraps them
         final String taggy = PlaceholderView.bodyText("x<y&zabcdefghijklmnopqrstuvwxyz0123456789");
         Assertions.assertThat(taggy).as("escaped before wrapping").startsWith("<html")

@@ -172,6 +172,32 @@ public class ContentPane {
     }
 
     /**
+     * The short human titles of the views currently open, keyed by dockable id. A layout save stores them beside the
+     * layout tree so a restored placeholder shows the same name the real view's tab will carry once it arrives; a
+     * {@link PlaceholderView} that already carries a saved title keeps it (an autosave during startup must not downgrade
+     * it to the fallback), while a placeholder with only the deterministic fallback is skipped.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    public Map<String, String> visibleViewTitles() {
+        final Map<String, String> titles = ILockCollectionFactory.getInstance(true).newLinkedMap();
+        for (final Map.Entry<String, AView<?, ?>> entry : id_visibleView.entrySet()) {
+            final AView<?, ?> view = entry.getValue();
+            if (view instanceof PlaceholderView) {
+                final String savedTitle = ((PlaceholderView) view).getSavedDisplayName();
+                if (savedTitle != null) {
+                    titles.put(entry.getKey(), savedTitle);
+                }
+                continue;
+            }
+            final String title = view.getTitle();
+            if (title != null && !title.isEmpty()) {
+                titles.put(entry.getKey(), title);
+            }
+        }
+        return titles;
+    }
+
+    /**
      * The order in which region asks must be issued for the working area to compose the intended layout: the centre
      * first, then the side columns, then the full-width strips.
      */
