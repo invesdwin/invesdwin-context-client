@@ -1,10 +1,11 @@
 package de.invesdwin.context.client.swing.api.view;
 
 import java.awt.Font;
-
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
+import java.util.ArrayList;
+import java.util.List;
 
 import javax.annotation.concurrent.ThreadSafe;
 
@@ -24,13 +25,20 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     /**
      * A tab is sized by its title, and a stack leaf between two tabs of 240-character titles collapses: measured on a
      * colleague's live session 2026-12-19 01:1x, the east stack with two composite-id tabs rendered as an ~18 px sliver
-     * although the file recorded a 0.30 split. The tab shows at most this many characters, ellipsised; the full name
-     * stays in the body, the hover text and the tooltip. The count is a backstop, not a pixel bound: at 48 characters
-     * the text alone measured 291-311 px at Dialog 12 - with TAB_ICON_PX 16 plus tab chrome above the ~306 px
-     * 0.30-split east leaf - so the cap sits at 28 (about 180 px of text; a restored slot reads its humanised id until
-     * the real view adopts it and carries its own short title).
+     * although the file recorded a 0.30 split. The tab shows at most this many characters, ellipsised; the short name
+     * stays in the body and the tooltip carries the full phrase and the technical id. The count is a backstop, not a
+     * pixel bound: at 48 characters the text alone measured 291-311 px at Dialog 12 - with TAB_ICON_PX 16 plus tab
+     * chrome above the ~306 px 0.30-split east leaf - so the cap sits at 28 (about 180 px of text; a restored slot
+     * shows the view's own short title once one was saved, otherwise the deterministic short fallback).
      */
     public static final int TAB_TITLE_MAX_CHARS = 28;
+
+    /**
+     * The longest short name the body prints, ellipsised. The body is the readable presentation; the full
+     * technical id belongs to the tooltip. 48 characters at Dialog 12 fit in two 320-px wrapped lines, against the
+     * ten-line composite dump measured on the colleague's live session.
+     */
+    public static final int BODY_NAME_MAX_CHARS = 48;
 
     /**
      * Beyond this many characters the body caption is html-wrapped instead of clipped at the panel edge. Measured at
@@ -51,10 +59,46 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     private static final int TAB_ICON_PX = 16;
     private static final float GLYPH_ALPHA = 0.3F;
 
+    /** Suffixes that mark a raw id segment as a class name rather than a view title. */
+    private static final String[] CLASS_LIKE_SUFFIXES = {"ViewImpl", "View", "Impl", "Panel", "Page", "Frame", "Dialog",
+            "Window", "Widget", "Layout", "Model", "Service", "Listener", "Controller", "Factory", "Adapter", "Provider",
+            "Builder", "Config", "Settings", "Strategy"};
+
     private final String placeholderId;
+    private final String explicitDisplayName;
 
     public PlaceholderView(final String placeholderId) {
+        this(placeholderId, null);
+    }
+
+    /**
+     * @param explicitDisplayName the short name saved for this view, or null to derive one from the raw id. The raw id
+     *        remains the binding key either way.
+     */
+    public PlaceholderView(final String placeholderId, final String explicitDisplayName) {
         this.placeholderId = placeholderId;
+        this.explicitDisplayName = normaliseExplicitName(explicitDisplayName);
+    }
+
+    private static String normaliseExplicitName(final String name) {
+        if (name == null) {
+            return null;
+        }
+        final String singleLine = name.replace('\n', ' ').replace('\r', ' ').trim();
+        return singleLine.isEmpty() ? null : singleLine;
+    }
+
+    /**
+     * The saved short title this placeholder carries, or null when it only has the deterministic fallback (or the
+     * saved title merely repeated the raw id). A layout save while the slot is still waiting calls this so an autosave
+     * during startup does not lose the friendly title before the real view arrives; the derived fallback is never
+     * persisted as if it were a view title.
+     */
+    public String getSavedDisplayName() {
+        if (explicitDisplayName != null && !explicitDisplayName.equals(placeholderId)) {
+            return explicitDisplayName;
+        }
+        return null;
     }
 
     @Override
@@ -63,10 +107,11 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * The tab shows the human form of the id; the binding key stays the raw id, because that is what
-     * {@code ContentPane.showView} matches an arriving view against (the view's own {@code getId()} is the same string).
-     * Printing a composite id like {@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB} in a tab is an
-     * implementation detail the user has nothing to act on - hence the label.
+     * The tab shows the shortest available human form of the view name; the binding key stays the raw id, because that
+     * is what {@code ContentPane.showView} matches an arriving view against (the view's own {@code getId()} is the same
+     * string). Printing a composite id like
+     * {@code TradingChartView - ChartViewImpl - main - INV_PeakSearch - IB} in a tab is an implementation detail the
+     * user has nothing to act on - hence the label; the tooltip keeps the whole id.
      */
     @Override
     public String getTitle() {
@@ -82,6 +127,17 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
             return name;
         }
         return name.substring(0, TAB_TITLE_MAX_CHARS - 1) + "\u2026";
+    }
+
+    /**
+     * The body-safe short name: {@link #BODY_NAME_MAX_CHARS} at most, ellipsised. Public for the same reason as
+     * {@link #capForTab}.
+     */
+    public static String capForBody(final String name) {
+        if (name == null || name.length() <= BODY_NAME_MAX_CHARS) {
+            return name;
+        }
+        return name.substring(0, BODY_NAME_MAX_CHARS - 1) + "\u2026";
     }
 
     /**
@@ -135,10 +191,13 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 BorderFactory.createLineBorder(UIManager.getColor("controlShadow")),
                 BorderFactory.createEmptyBorder(BORDER_PX, PAD_PX, BORDER_PX, PAD_PX)));
 
-        final JLabel title = new JLabel(bodyText(displayName()));
+        final JLabel title = new JLabel(bodyText(capForBody(displayName())));
         title.setFocusable(false);
         title.setHorizontalAlignment(SwingConstants.CENTER);
         title.setForeground(UIManager.getColor("Label.foreground"));
+        //the short name is the primary ink of the reservation: bold at the theme's own size gives the eye a name to
+        //land on without turning the quiet placeholder into a headline; the caption stays smaller and italic below it
+        title.setFont(title.getFont().deriveFont(Font.BOLD));
 
         final JLabel caption = new JLabel(CAPTION_TEXT);
         caption.setFocusable(false);
@@ -212,15 +271,143 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * {@code orderDetails} becomes {@code Order Details}: {@code :}, {@code -}, {@code _}, {@code .} and a space are
-     * separators, and a camel-case boundary is a word. A restored layout records ids only, so this humanised form is
-     * the presentation every placeholder uses. Public because that transformation is exactly what a cell has to pin,
+     * The deterministic fallback short name when no saved view title is available. Separators and camel-case
+     * boundaries become words; class-name segments ({@code ...View}, {@code ...Impl}, {@code ...Model}, ...) and
+     * technical identity segments ({@code INV_...}, broker ids, bracketed ids) are skipped; a concatenated model name
+     * plus title whose humanised edge phrase repeats is collapsed ({@code Order Details Points Of Interest Order
+     * Details} becomes {@code Order Details}); and a single class-like id such as {@code TradeAlertsView} loses its
+     * {@code View} suffix ({@code Trade Alerts}). Public because that transformation is exactly what a cell has to pin,
      * and the cells live in another package.
      */
     public static String displayName(final String placeholderId) {
-        final StringBuilder out = new StringBuilder(placeholderId.length() + 8);
-        for (int i = 0; i < placeholderId.length(); i++) {
-            final char c = placeholderId.charAt(i);
+        final List<String> segments = splitOnCompositeSeparator(placeholderId);
+        if (segments.isEmpty()) {
+            return "";
+        }
+        if (segments.size() == 1) {
+            final String single = segments.get(0);
+            if (isClassName(single)) {
+                return stripViewSuffix(humanise(single));
+            }
+            return humanise(single);
+        }
+        String firstClassName = null;
+        for (final String segment : segments) {
+            if (isClassName(segment)) {
+                if (firstClassName == null) {
+                    firstClassName = segment;
+                }
+                continue;
+            }
+            if (isTechnicalSegment(segment)) {
+                continue;
+            }
+            return collapseRepeatedEdges(humanise(segment));
+        }
+        if (firstClassName != null) {
+            return stripViewSuffix(humanise(firstClassName));
+        }
+        return humanise(placeholderId);
+    }
+
+    private static List<String> splitOnCompositeSeparator(final String id) {
+        final List<String> segments = new ArrayList<>();
+        int start = 0;
+        while (start <= id.length()) {
+            final int separator = id.indexOf(" - ", start);
+            final String part = separator < 0 ? id.substring(start) : id.substring(start, separator);
+            final String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                segments.add(trimmed);
+            }
+            if (separator < 0) {
+                break;
+            }
+            start = separator + 3;
+        }
+        return segments;
+    }
+
+    private static boolean isClassName(final String segment) {
+        if (segment.isEmpty() || segment.indexOf(' ') >= 0 || !Character.isUpperCase(segment.charAt(0))) {
+            return false;
+        }
+        for (int i = 0; i < segment.length(); i++) {
+            final char c = segment.charAt(i);
+            if (!Character.isLetterOrDigit(c) && c != '_' && c != '$' && c != '.') {
+                return false;
+            }
+        }
+        for (final String suffix : CLASS_LIKE_SUFFIXES) {
+            if (segment.endsWith(suffix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTechnicalSegment(final String segment) {
+        boolean hasLowercase = false;
+        for (int i = 0; i < segment.length(); i++) {
+            if (Character.isLowerCase(segment.charAt(i))) {
+                hasLowercase = true;
+                break;
+            }
+        }
+        if (!hasLowercase) {
+            return true;
+        }
+        //a title may carry spacing or parentheses; only compact identifier-shaped segments are technical
+        if (segment.indexOf(' ') >= 0) {
+            return false;
+        }
+        if (Character.isUpperCase(segment.charAt(0)) && segment.indexOf('_') >= 0) {
+            return true;
+        }
+        for (int i = 0; i < segment.length(); i++) {
+            final char c = segment.charAt(i);
+            if (c == '[' || c == ']' || c == '{' || c == '}') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String collapseRepeatedEdges(final String humanised) {
+        final String[] words = humanised.split(" ");
+        for (int count = words.length / 2; count >= 2; count--) {
+            boolean repeated = true;
+            for (int i = 0; i < count; i++) {
+                if (!words[i].equals(words[words.length - count + i])) {
+                    repeated = false;
+                    break;
+                }
+            }
+            if (repeated) {
+                final StringBuilder out = new StringBuilder();
+                for (int i = 0; i < count; i++) {
+                    if (i > 0) {
+                        out.append(' ');
+                    }
+                    out.append(words[i]);
+                }
+                return out.toString();
+            }
+        }
+        return humanised;
+    }
+
+    private static String stripViewSuffix(final String humanised) {
+        if (humanised.endsWith(" View")) {
+            return humanised.substring(0, humanised.length() - " View".length());
+        }
+        return humanised;
+    }
+
+    private static String humanise(final String value) {
+        final StringBuilder out = new StringBuilder(value.length() + 8);
+        for (int i = 0; i < value.length(); i++) {
+            final char c = value.charAt(i);
             if (c == ':' || c == '-' || c == '_' || c == '.' || c == ' ') {
                 if (out.length() > 0 && out.charAt(out.length() - 1) != ' ') {
                     out.append(' ');
@@ -232,7 +419,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
                 out.append(Character.toUpperCase(c));
                 continue;
             }
-            if (Character.isUpperCase(c) && !Character.isUpperCase(placeholderId.charAt(i - 1))) {
+            if (Character.isUpperCase(c) && !Character.isUpperCase(value.charAt(i - 1))) {
                 out.append(' ');
             }
             out.append(c);
@@ -241,6 +428,10 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     private String displayName() {
+        final String saved = getSavedDisplayName();
+        if (saved != null) {
+            return saved;
+        }
         return displayName(placeholderId);
     }
 }

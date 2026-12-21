@@ -8,17 +8,16 @@ import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLong;
 
 import javax.annotation.concurrent.GuardedBy;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.transform.Transformer;
 import javax.xml.transform.TransformerFactory;
 import javax.xml.transform.dom.DOMSource;
 import javax.swing.JMenu;
@@ -43,6 +42,7 @@ import de.invesdwin.context.client.swing.frame.content.WorkingAreaLocation;
 import de.invesdwin.context.client.swing.frame.content.WorkingAreaRegionLayout;
 import de.invesdwin.context.log.Log;
 import de.invesdwin.context.log.error.Err;
+import de.invesdwin.util.collections.Collections;
 import de.invesdwin.util.collections.factory.ILockCollectionFactory;
 import de.invesdwin.util.concurrent.Executors;
 import de.invesdwin.util.concurrent.WrappedScheduledExecutorService;
@@ -80,10 +80,11 @@ public class PersistentLayoutManager {
     public static final String LAYOUT_FILE_NAME = "layout.xml";
 
     /**
-     * Bump whenever the region model changes (ids, ratios, which regions exist): it is what makes an old file refuse to
-     * apply to a new tree.
+     * The layout model version this build writes. A file carrying another stamp is ignored rather than migrated: old
+     * layout files are not compatible with the trimmed region model and are replaced by a fresh file after the views
+     * open, while the programmed regions own the frame until then.
      */
-    public static final int LAYOUT_VERSION = 2;
+    public static final int LAYOUT_VERSION = 1;
 
     /** The name any atomic publish stages under: the target file plus this, moved into place once complete. */
     public static final String STAGING_SUFFIX = ".staging";
@@ -117,17 +118,14 @@ public class PersistentLayoutManager {
     private static final String VERSION_ELEMENT_NAME = "invesdwinLayoutVersion";
     private static final String VERSION_ATTRIBUTE_NAME = "version";
     /**
-     * The retired spelling this library's own placeholder naming used before the id re-cut: {@code pending:<name>}
-     * ids written by the old declared-key design. No build since can PRODUCE such an id - a dockable id begins with a
-     * Java simple name (no colon) or the composite built from one, so a colon can only appear after a " - " segment -
-     * and therefore no slot named in this spelling can ever be claimed. Their records are forgotten at read time
-     * (a one-time migration of our own retired naming), instead of being kept for a claimant that cannot exist: the
-     * live witness measured them cycling through every save (5 names survived all 10 saves of a session).
-     * Everything NOT in this spelling is kept untouched: an id no current plan names is indistinguishable from a view
-     * that is merely late, and its retention is exactly what gives the late view its place back.
+     * The short human title a real view displayed when the layout was saved. A restored placeholder reads it so it can
+     * present the user-facing name immediately instead of a long technical dockable id; the framework ignores this
+     * auxiliary root child just as it ignores {@code invesdwinLayoutVersion}, and the raw id stays in the tooltip.
      */
-    private static final String RETIRED_PLACEHOLDER_PREFIX = "pending:";
-
+    private static final String TITLES_ELEMENT_NAME = "invesdwinViewTitles";
+    private static final String TITLE_ELEMENT_NAME = "invesdwinViewTitle";
+    private static final String TITLE_ID_ATTRIBUTE_NAME = "id";
+    private static final String TITLE_TEXT_ATTRIBUTE_NAME = "title";
     /**
      * The framework path a single dockable's placeholder element carries (CPlaceholderStrategy writes
      * dock.single.&lt;encoded id&gt;).
@@ -152,13 +150,6 @@ public class PersistentLayoutManager {
 
     /** The thread of the most recent publish attempt - the fact the cells read to pin the one-writer rule. */
     private volatile String lastWriteThreadName;
-
-    /**
-     * The generation of the most recent successful restore. A running-session cleanup waits on its fill passes off the
-     * EDT; by the time it runs, another layout may have been restored, and a stale cleanup must not drain the newer
-     * restore's slots.
-     */
-    private final AtomicLong layoutRestoreSequence = new AtomicLong();
 
     /**
      * Notified after a layout has been applied to the running session - at startup or from a named apply alike. The
@@ -209,11 +200,15 @@ public class PersistentLayoutManager {
             //The docking tree belongs to the EDT, and the periodic pass reaches a save from a pool thread, so the
             //framework call hops instead of assuming the caller's thread. On the EDT this is a direct call.
             final IOException[] writeError = new IOException[1];
+            final Map<String, String> viewTitles = ILockCollectionFactory.getInstance(true).newLinkedMap();
             EventDispatchThreadUtil.invokeAndWait(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         contentPaneView.getControl().writeXML(layoutFile);
+                        //A restore shows the file's placeholders before the real views exist; carrying the open views'
+                        //short titles beside the tree is what lets the placeholder look like the view that will arrive.
+                        viewTitles.putAll(contentPane.visibleViewTitles());
                     } catch (final IOException e) {
                         //carried back so this method's own catch still sees the framework's exception type
                         writeError[0] = e;
@@ -224,6 +219,7 @@ public class PersistentLayoutManager {
                 throw writeError[0];
             }
             writeVersionStamp(layoutFile);
+            writeViewTitles(layoutFile, viewTitles);
             LOG.info("Layout written to [%s], [%s] bytes, version [%s].", layoutFile.getAbsolutePath(),
                     layoutFile.length(), LAYOUT_VERSION);
             return true;
@@ -507,19 +503,15 @@ public class PersistentLayoutManager {
     }
 
     /**
-     * Puts every dockable the file names in as a placeholder first, so a slot survives the arrival of a view that is not
-     * on screen yet, and then reads the file over it. A view whose id the file recorded adopts its placeholder by id.
-     * <p>
-     * A record this session will never fill cannot be recognised at rest itself; a running session that applies a
-     * layout drops whatever placeholder the fill pass did not claim (below), so a slot for a view it will never open
-     * does not stay on screen.
+     * Loads the saved arrangement: closes every pre-existing view and placeholder first, puts one placeholder per id
+     * the file names, and reads the file over them. A view whose id the file recorded adopts its placeholder by id;
+     * a view that was already open is replaced by the file's own slot, never kept beside it.
      */
     public boolean restoreLayout(final File layoutFile) {
-        final RestorePlan plan = planRestore(layoutFile);
-        if (plan == null) {
+        final Set<String> placeholders = planRestore(layoutFile);
+        if (placeholders == null) {
             return false;
         }
-        final boolean runningSession = contentPane.hasOpenViews();
         //a saved arrangement becomes the user's layout below: from here on region arrivals must not re-compose the
         //programmed tree over it. The placeholders shown below are created at Centre, so composing them would group
         //the saved slots as centre tabs; the flag also covers any region view arriving before readXML has installed
@@ -527,14 +519,17 @@ public class PersistentLayoutManager {
         contentPaneView.setProgrammedRegionLayout(false);
         boolean restored = false;
         try {
-            showRestorePlaceholders(plan.placeholders);
+            //the layout brings its own slots: close what stood before so no pre-existing view or placeholder survives
+            //the load beside or instead of the file's own slots
+            contentPane.resetForLayoutReload();
+            showRestorePlaceholders(placeholders, extractViewTitles(layoutFile));
             //a view that has not arrived yet keeps its slot in the tree instead of having it purged, so the real view can
             //still take the region the file recorded for it
             contentPaneView.getControl().setMissingStrategy(MissingCDockableStrategy.STORE);
-            contentPaneView.getControl().readXML(plan.effectiveFile(layoutFile));
+            contentPaneView.getControl().readXML(layoutFile);
             //the saved arrangement is installed: from here on the file owns the layout, never the programmed composer
             restored = true;
-            completeRestore(layoutFile, plan, runningSession, layoutRestoreSequence.incrementAndGet());
+            completeRestore(layoutFile, placeholders);
             return true;
         } catch (final IOException e) {
             //the framework has already torn the running layout down at this point, so silence here means an empty UI
@@ -543,78 +538,23 @@ public class PersistentLayoutManager {
             return false;
         } finally {
             if (!restored) {
-                dropFailedRestorePlaceholders(plan.placeholders);
-            }
-            if (plan.migratedFile != null) {
-                Files.deleteQuietly(plan.migratedFile);
+                dropFailedRestorePlaceholders(placeholders);
             }
         }
     }
 
-    private void showRestorePlaceholders(final Set<String> placeholders) {
+    private void showRestorePlaceholders(final Set<String> placeholders, final Map<String, String> viewTitles) {
         for (final String placeholder : placeholders) {
-            final PlaceholderView placeholderView = new PlaceholderView(placeholder);
+            final PlaceholderView placeholderView = new PlaceholderView(placeholder, viewTitles.get(placeholder));
             contentPane.showView(placeholderView, WorkingAreaLocation.Center, false);
         }
     }
 
-    private void completeRestore(final File layoutFile, final RestorePlan plan, final boolean runningSession,
-            final long restoreToken) {
-        LOG.info("Layout restored from [%s]: [%s] slot(s) named by the file, each put in as a placeholder first - a"
-                + " view that is already open keeps its place. Forgotten as unclaimable: [%s] record(s) in the retired"
-                + " placeholder spelling.", layoutFile.getAbsolutePath(), Integer.valueOf(plan.placeholders.size()),
-                Integer.valueOf(plan.retiredCount));
-        final List<Thread> passes = notifyLayoutApplied();
-        if (runningSession) {
-            //A running session drops the placeholders the fill pass leaves behind, so a slot for a view it will never
-            //open does not stay on screen; a start keeps its placeholders until the views arrive.
-            dropOpenPlaceholdersAfterApplyPasses(passes, restoreToken);
-        }
-    }
-
-    private void dropOpenPlaceholdersAfterApplyPasses(final List<Thread> passes, final long restoreToken) {
-        if (passes.isEmpty()) {
-            dropOpenPlaceholdersForRunningSessionIfCurrent(restoreToken);
-            return;
-        }
-        //do not join the passes on the EDT: each pass calls ContentPane.showView from its own thread, which needs the
-        //EDT to answer. A coordinator waits for them and only then asks the EDT to drop what is left.
-        final Thread coordinator = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                for (final Thread pass : passes) {
-                    try {
-                        pass.join();
-                    } catch (final InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                    }
-                }
-                try {
-                    EventDispatchThreadUtil.invokeAndWait(new Runnable() {
-                        @Override
-                        public void run() {
-                            dropOpenPlaceholdersForRunningSessionIfCurrent(restoreToken);
-                        }
-                    });
-                } catch (final InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    LOG.warn("The layout-apply cleanup was interrupted before it reached the EDT.");
-                }
-            }
-        }, "layout-apply-drop");
-        coordinator.setDaemon(true);
-        coordinator.start();
-    }
-
-    private void dropOpenPlaceholdersForRunningSessionIfCurrent(final long restoreToken) {
-        if (layoutRestoreSequence.get() != restoreToken) {
-            return;
-        }
-        final int dropped = contentPane.removeOpenPlaceholders();
-        if (dropped > 0) {
-            LOG.info("Dropped [%s] placeholder(s) the restored file named for views this running session did not open.",
-                    Integer.valueOf(dropped));
-        }
+    private void completeRestore(final File layoutFile, final Set<String> placeholders) {
+        LOG.info("Layout restored from [%s]: [%s] slot(s) named by the file; pre-existing views and placeholders were"
+                + " closed and each slot was put in as a placeholder first.", layoutFile.getAbsolutePath(),
+                Integer.valueOf(placeholders.size()));
+        notifyLayoutApplied();
     }
 
     /**
@@ -631,14 +571,12 @@ public class PersistentLayoutManager {
     }
 
     /**
-     * Reads and validates the file part of restoreLayout: the version stamp, the placeholder ids the file names and the
-     * one-time retirement migration (strip world records from the document) with its retired count.
+     * Reads and validates the file part of restoreLayout: the version stamp and the placeholder ids the file names.
      */
-    private static RestorePlan planRestore(final File layoutFile) {
+    private static Set<String> planRestore(final File layoutFile) {
         final int stampedVersion = readVersionStamp(layoutFile);
-        //a file without a stamp comes from a build before the region model was versioned - its split node ids live in
-        //the same integer space the framework now uses for its own generated nodes, so applying it under the current
-        //model is how "the layout is wrong and I cannot get rid of it" happens. It is refused like a foreign version.
+        //a file stamped by an older model is ignored rather than migrated: old layouts are not compatible with the
+        //trimmed region model, and the programmed regions own the frame until a fresh file is written
         if (stampedVersion != LAYOUT_VERSION) {
             LOG.info("Ignoring layout [%s]: it is stamped version [%s] (0 means written before versioning existed),"
                     + " this build is version [%s] - placing views in their programmed regions instead. Use Reset"
@@ -651,44 +589,7 @@ public class PersistentLayoutManager {
             LOG.info("Ignoring layout [%s]: it names no dockable to restore.", layoutFile.getAbsolutePath());
             return null;
         }
-
-        //one-time migration of this library's own retired spelling - see RETIRED_PLACEHOLDER_PREFIX for why these
-        //ids are provably unclaimable. The document handed to the framework has their records removed, so the
-        //framework cannot re-emit them on later saves; the store file itself converges on the next normal save.
-        final Set<String> retired = ILockCollectionFactory.getInstance(true).newLinkedSet();
-        for (final String placeholder : placeholders) {
-            if (placeholder.startsWith(RETIRED_PLACEHOLDER_PREFIX)) {
-                retired.add(placeholder);
-            }
-        }
-        File migratedFile = null;
-        if (!retired.isEmpty()) {
-            placeholders.removeAll(retired);
-            if (placeholders.isEmpty()) {
-                LOG.info("Ignoring layout [%s]: after forgetting [%s] record(s) in the retired placeholder spelling, it"
-                        + " names no dockable this build could ever bind.", layoutFile.getAbsolutePath(),
-                        Integer.valueOf(retired.size()));
-                return null;
-            }
-            migratedFile = stripRetiredRecords(layoutFile, retired);
-        }
-        return new RestorePlan(placeholders, migratedFile, retired.size());
-    }
-
-    private static final class RestorePlan {
-        private final Set<String> placeholders;
-        private final File migratedFile;
-        private final int retiredCount;
-
-        private RestorePlan(final Set<String> placeholders, final File migratedFile, final int retiredCount) {
-            this.placeholders = placeholders;
-            this.migratedFile = migratedFile;
-            this.retiredCount = retiredCount;
-        }
-
-        private File effectiveFile(final File requested) {
-            return migratedFile != null ? migratedFile : requested;
-        }
+        return placeholders;
     }
 
     public synchronized void addLayoutAppliedListener(final Runnable listener) {
@@ -707,11 +608,9 @@ public class PersistentLayoutManager {
      * monitor while the monitor's holder parks on the EDT, and neither side has a timeout.
      * <p>
      * The pass is asynchronous with the apply, so no caller may assume the application has filled its slots by
-     * the time {@code restoreLayout} returns - a cell that asserted that synchronously went red. A running-session
-     * drop waits for these passes off the EDT and then runs on the EDT; a start returns immediately.
+     * the time {@code restoreLayout} returns - a cell that asserted that synchronously went red.
      */
-    private List<Thread> notifyLayoutApplied() {
-        final List<Thread> passes = new ArrayList<>();
+    private void notifyLayoutApplied() {
         for (final Runnable listener : layoutAppliedSnapshot()) {
             final Thread pass = new Thread(new Runnable() {
                 @Override
@@ -727,9 +626,7 @@ public class PersistentLayoutManager {
             }, "layout-apply-fill");
             pass.setDaemon(true);
             pass.start();
-            passes.add(pass);
         }
-        return passes;
     }
 
 
@@ -947,6 +844,13 @@ public class PersistentLayoutManager {
      * outside the region contract falls back to ContentPane's deterministic single-ask re-apply.
      */
     private void resetToProgrammedRegions() {
+        //a default layout has no saved slots: drop the placeholders a restored file put in, while the real views that
+        //are open stay and are composed back into their programmed regions
+        final int dropped = contentPane.removeOpenPlaceholders();
+        if (dropped > 0) {
+            LOG.info("Dropped [%s] restored placeholder(s) before composing the default regions.",
+                    Integer.valueOf(dropped));
+        }
         contentPaneView.setProgrammedRegionLayout(true);
         if (!WorkingAreaRegionLayout.composeDefaults(contentPaneView.getWorkingArea())) {
             contentPane.reapplyRegions();
@@ -998,6 +902,85 @@ public class PersistentLayoutManager {
     }
 
     /**
+     * Writes the open views' short human titles beside the framework tree: one
+     * {@code <invesdwinViewTitle id="..." title="..."/>} per view under {@code <invesdwinViewTitles>}. The auxiliary
+     * root child is ignored by DockingFrames just like the version stamp, and a restore reads it back so placeholders
+     * show a short human name rather than the raw composite id. Entries are sorted by id so repeated saves of the same
+     * screen produce stable metadata.
+     */
+    private static void writeViewTitles(final File layoutFile, final Map<String, String> viewTitles) {
+        if (layoutFile == null || viewTitles == null || viewTitles.isEmpty()) {
+            return;
+        }
+        try {
+            final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder builder = factory.newDocumentBuilder();
+            final Document doc = builder.parse(layoutFile);
+            doc.getDocumentElement().normalize();
+            final NodeList existingContainers = doc.getElementsByTagName(TITLES_ELEMENT_NAME);
+            for (int i = existingContainers.getLength() - 1; i >= 0; i--) {
+                existingContainers.item(i).getParentNode().removeChild(existingContainers.item(i));
+            }
+            final NodeList existingTitles = doc.getElementsByTagName(TITLE_ELEMENT_NAME);
+            for (int i = existingTitles.getLength() - 1; i >= 0; i--) {
+                existingTitles.item(i).getParentNode().removeChild(existingTitles.item(i));
+            }
+            final Element container = doc.createElement(TITLES_ELEMENT_NAME);
+            final List<String> ids = new ArrayList<>(viewTitles.keySet());
+            Collections.sort(ids);
+            for (final String id : ids) {
+                final String title = viewTitles.get(id);
+                if (id == null || title == null || title.isEmpty()) {
+                    continue;
+                }
+                final Element titleElement = doc.createElement(TITLE_ELEMENT_NAME);
+                titleElement.setAttribute(TITLE_ID_ATTRIBUTE_NAME, id);
+                titleElement.setAttribute(TITLE_TEXT_ATTRIBUTE_NAME, title);
+                container.appendChild(titleElement);
+            }
+            if (container.hasChildNodes()) {
+                doc.getDocumentElement().appendChild(container);
+            }
+            TransformerFactory.newInstance().newTransformer().transform(new DOMSource(doc),
+                    new StreamResult(layoutFile));
+        } catch (final Exception e) {
+            Err.process(e);
+        }
+    }
+
+    /**
+     * Reads back the short human titles written by {@link #writeViewTitles}. A file without the auxiliary metadata (a
+     * hand-written test or a manually edited fixture) answers an empty map, and each placeholder falls back to the
+     * deterministic short name derived from its raw id. Public because the cells pin that saved metadata crosses the
+     * save and restore seam.
+     */
+    public static Map<String, String> extractViewTitles(final File layoutFile) {
+        final Map<String, String> result = ILockCollectionFactory.getInstance(true).newLinkedMap();
+        try {
+            final DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            final DocumentBuilder builder = factory.newDocumentBuilder();
+            final Document doc = builder.parse(layoutFile);
+            doc.getDocumentElement().normalize();
+            final NodeList nodes = doc.getElementsByTagName(TITLE_ELEMENT_NAME);
+            for (int i = 0; i < nodes.getLength(); i++) {
+                final Node node = nodes.item(i);
+                if (!(node instanceof Element)) {
+                    continue;
+                }
+                final Element titleElement = (Element) node;
+                final String id = titleElement.getAttribute(TITLE_ID_ATTRIBUTE_NAME);
+                final String title = titleElement.getAttribute(TITLE_TEXT_ATTRIBUTE_NAME);
+                if (!id.isEmpty() && !title.isEmpty()) {
+                    result.put(id, title);
+                }
+            }
+        } catch (final Exception e) {
+            return result;
+        }
+        return result;
+    }
+
+    /**
      * The dockable ids a layout file names. Package-visible for the cells: the id extraction has an escaping trap
      * (dots inside an id are encoded as {@code \.}), and that is only pinnable at this seam.
      */
@@ -1042,76 +1025,6 @@ public class PersistentLayoutManager {
         //We never replace the ContentPaneView
         result.remove(ContentPaneView.class.getSimpleName());
         return result;
-    }
-
-    /**
-     * Rewrites {@code layoutFile} without every element that names one of {@code retired}: the
-     * {@code <placeholder>} record AND the station/memory {@code <child key="single …">} (or {@code <entry id=…>})
-     * node that re-anchors it - removing only the record would leave the tree node to be re-registered under the
-     * {@code STORE} strategy and re-emitted on the next save. Answers the migrated temp file, or null when nothing
-     * matched or the rewrite failed: a failed migration must never break a restore, it only forfeits it.
-     */
-    static File stripRetiredRecords(final File layoutFile, final Set<String> retired) {
-        try {
-            final DocumentBuilderFactory dbFactory = DocumentBuilderFactory.newInstance();
-            final DocumentBuilder dBuilder = dbFactory.newDocumentBuilder();
-            final Document doc = dBuilder.parse(layoutFile);
-            doc.getDocumentElement().normalize();
-
-            final NodeList all = doc.getElementsByTagName("*");
-            final List<Node> doomed = new ArrayList<>();
-            for (int i = 0; i < all.getLength(); i++) {
-                final Node item = all.item(i);
-                boolean remove = false;
-                for (final String attribute : new String[] {"key", "id"}) {
-                    if (item instanceof Element && ((Element) item).hasAttribute(attribute)) {
-                        //attribute spellings differ by element: <child key="single pending:…"> carries the raw id while
-                        //the <entry id="single pending\:…"> location map keeps the ESCAPED one (measured in the cell -
-                        //matching only the raw form left the entry alive and the next save re-emitted the record). So
-                        //decode the segment before testing it.
-                        final String value = ((Element) item).getAttribute(attribute);
-                        if (value.startsWith("single ")
-                                && Path.decodeSegment(value.substring("single ".length()))
-                                        .startsWith(RETIRED_PLACEHOLDER_PREFIX)) {
-                            remove = true;
-                        }
-                    }
-                }
-                if (!remove && PLACEHOLDER_ELEMENT_NAME.equals(item.getNodeName())) {
-                    final Node firstChild = item.getFirstChild();
-                    if (firstChild != null) {
-                        String nodeValue = firstChild.getNodeValue();
-                        if (nodeValue.startsWith(SINGLE_PLACEHOLDER_PREFIX)) {
-                            nodeValue = nodeValue.substring(SINGLE_PLACEHOLDER_PREFIX.length());
-                            if (Path.decodeSegment(nodeValue).startsWith(RETIRED_PLACEHOLDER_PREFIX)) {
-                                remove = true;
-                            }
-                        }
-                    }
-                }
-                if (remove) {
-                    doomed.add(item);
-                }
-            }
-            if (doomed.isEmpty()) {
-                return null;
-            }
-            for (final Node node : doomed) {
-                final Node parent = node.getParentNode();
-                if (parent != null) {
-                    parent.removeChild(node);
-                }
-            }
-            final File migrated = File.createTempFile("layout-retired-migration", ".xml");
-            final Transformer transformer = TransformerFactory.newInstance().newTransformer();
-            transformer.setOutputProperty("encoding", "UTF-8");
-            transformer.transform(new DOMSource(doc), new StreamResult(migrated));
-            return migrated;
-        } catch (final Exception e) {
-            LOG.warn("Migration of the retired placeholder spelling in [%s] failed ([%s]) - restoring the original"
-                    + " document; the ghosts stay until a later attempt.", layoutFile.getAbsolutePath(), e);
-            return null;
-        }
     }
 
 }
