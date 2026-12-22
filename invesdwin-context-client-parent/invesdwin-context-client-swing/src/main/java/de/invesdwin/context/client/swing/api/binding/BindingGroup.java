@@ -146,16 +146,16 @@ public class BindingGroup implements IComponentBinding {
                     invalidMessages.add(invalidMessage);
                 }
             }
-            String combinedInvalidMessage = null;
+            StringBuilder combinedInvalidMessage = null;
             for (final String invalidMessage : invalidMessages) {
                 if (combinedInvalidMessage == null) {
-                    combinedInvalidMessage = invalidMessage;
+                    combinedInvalidMessage = new StringBuilder(invalidMessage);
                 } else {
-                    combinedInvalidMessage += "\n" + invalidMessage;
+                    combinedInvalidMessage.append('\n').append(invalidMessage);
                 }
             }
-            this.invalidMessage = combinedInvalidMessage;
-            return combinedInvalidMessage;
+            this.invalidMessage = combinedInvalidMessage == null ? null : combinedInvalidMessage.toString();
+            return this.invalidMessage;
         }
     }
 
