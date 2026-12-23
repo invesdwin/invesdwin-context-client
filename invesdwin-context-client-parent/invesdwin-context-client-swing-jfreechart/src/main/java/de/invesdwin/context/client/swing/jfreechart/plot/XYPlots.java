@@ -165,10 +165,8 @@ public final class XYPlots {
             final IPlotSourceDataset dataset = (IPlotSourceDataset) plot.getDataset(datasetIndex);
             if (dataset != null) {
                 final boolean visible = !(dataset instanceof DisabledXYDataset);
-                String rangeAxisId = dataset.getRangeAxisId();
-                if (!visible) {
-                    rangeAxisId += "_invisible";
-                }
+                final String baseRangeAxisId = dataset.getRangeAxisId();
+                final String rangeAxisId = visible ? baseRangeAxisId : baseRangeAxisId + "_invisible";
                 RangeAxisData data = rangeAxisId_data.get(rangeAxisId);
                 if (data == null) {
                     rangeAxisIndex++;
