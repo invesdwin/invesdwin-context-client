@@ -12,14 +12,18 @@ import bibliothek.gui.Dockable;
 import bibliothek.gui.dock.SplitDockStation;
 import bibliothek.gui.dock.SplitDockStation.Orientation;
 import bibliothek.gui.dock.common.CControl;
+import bibliothek.gui.dock.common.CLocation;
 import bibliothek.gui.dock.common.CWorkingArea;
 import bibliothek.gui.dock.common.intern.CDockable;
 import bibliothek.gui.dock.common.intern.CommonDockable;
+import bibliothek.gui.dock.common.location.CWorkingAreaLocation;
 import bibliothek.gui.dock.common.mode.ExtendedMode;
+import bibliothek.gui.dock.layout.DockableProperty;
 import bibliothek.gui.dock.station.split.DockableSplitDockTree;
 import bibliothek.gui.dock.station.split.Leaf;
 import bibliothek.gui.dock.station.split.Node;
 import bibliothek.gui.dock.station.split.Root;
+import bibliothek.gui.dock.station.split.SplitDockPathProperty;
 import bibliothek.gui.dock.station.split.SplitNode;
 import de.invesdwin.aspects.annotation.EventDispatchThread;
 import de.invesdwin.aspects.annotation.EventDispatchThread.InvocationType;
@@ -51,6 +55,151 @@ public final class WorkingAreaRegionLayout {
     private static final Comparator<ContentPaneDockable> TAB_ORDER = Comparator.comparing(ContentPaneDockable::getUniqueId);
 
     private WorkingAreaRegionLayout() {
+    }
+
+    /**
+     * The location an arriving centre view asks for. A restored tree owns its arrangement and is not re-composed, and its
+     * centre leaf carries no stable region id: the bare working-area ask makes the framework split that saved leaf, so
+     * the second centre chart opens below the first instead of beside it as a tab. The existing centre leaf is found in
+     * the current tree and its own id is targeted; with no centre leaf (a fresh start) the bare ask stays, so the
+     * composer still owns that arrangement.
+     */
+    @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
+    static CLocation centerLocation(final CWorkingAreaLocation base) {
+        if (base == null) {
+            return null;
+        }
+        final CWorkingArea workingArea = base.getWorkingArea();
+        if (workingArea == null) {
+            return base;
+        }
+        final Long centerLeafId = findCenterLeafId(workingArea);
+        if (centerLeafId == null) {
+            return base;
+        }
+        return new CenterLeafLocation(base, centerLeafId.longValue());
+    }
+
+    private static Long findCenterLeafId(final CWorkingArea workingArea) {
+        final CControl control = workingArea.getControl();
+        if (control == null) {
+            return null;
+        }
+        final Dockable focusedInternal = internOf(control.getFocusedCDockable());
+        if (focusedInternal != null) {
+            final Leaf focusedLeaf = leafContaining(workingArea.getStation().getRoot(), focusedInternal);
+            if (focusedLeaf != null && isCenterCandidateLeaf(focusedLeaf)) {
+                return Long.valueOf(focusedLeaf.getId());
+            }
+        }
+        final Leaf centerLeaf = findCenterLeaf(workingArea.getStation().getRoot());
+        return centerLeaf == null ? null : Long.valueOf(centerLeaf.getId());
+    }
+
+    /**
+     * Side region leaves keep our stable LEAF_* ids in every layout; the canonical centre leaf carries the framework's
+     * generated id and is the one a restore names as a slot. The dockable's stored region field cannot identify it:
+     * restore creates every placeholder under Centre, so every restored dockable reports Centre regardless of the saved
+     * slot the file placed it in.
+     */
+    private static boolean isCenterCandidateLeaf(final Leaf leaf) {
+        final long id = leaf.getId();
+        if (id == WorkingAreaLocation.LEAF_NORTH || id == WorkingAreaLocation.LEAF_SOUTH
+                || id == WorkingAreaLocation.LEAF_WEST || id == WorkingAreaLocation.LEAF_EAST) {
+            return false;
+        }
+        return holdsViewDockable(leaf);
+    }
+
+    private static Leaf findCenterLeaf(final SplitNode node) {
+        if (node == null) {
+            return null;
+        }
+        if (node instanceof Root) {
+            return findCenterLeaf(((Root) node).getChild());
+        }
+        if (node instanceof Node) {
+            final Node split = (Node) node;
+            final Leaf fromLeft = findCenterLeaf(split.getLeft());
+            return fromLeft != null ? fromLeft : findCenterLeaf(split.getRight());
+        }
+        if (node instanceof Leaf) {
+            final Leaf leaf = (Leaf) node;
+            return isCenterCandidateLeaf(leaf) ? leaf : null;
+        }
+        return null;
+    }
+
+    private static boolean holdsViewDockable(final Leaf leaf) {
+        final Dockable top = leaf.getDockable();
+        if (top == null) {
+            return false;
+        }
+        if (isViewDockable(top)) {
+            return true;
+        }
+        final DockStation nested = top.asDockStation();
+        if (nested == null) {
+            return false;
+        }
+        for (int i = 0; i < nested.getDockableCount(); i++) {
+            if (isViewDockable(nested.getDockable(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isViewDockable(final Dockable dockable) {
+        if (!(dockable instanceof CommonDockable)) {
+            return false;
+        }
+        final CDockable common = ((CommonDockable) dockable).getDockable();
+        return common instanceof ContentPaneDockable;
+    }
+
+    /**
+     * A split-tree leaf id from a saved or restored centre leaf, targeted without any split-node steps: the framework
+     * looks the leaf up by id and drops the arriving dockable onto its stack. No saved leaf id or region constant exists
+     * for the centre, so the id is read from the tree at arrival time.
+     */
+    private static final class CenterLeafLocation extends CLocation {
+
+        private final CWorkingAreaLocation base;
+        private final long leafId;
+
+        private CenterLeafLocation(final CWorkingAreaLocation base, final long leafId) {
+            this.base = base;
+            this.leafId = leafId;
+        }
+
+        @Override
+        public CLocation getParent() {
+            return base;
+        }
+
+        @Override
+        public String findRoot() {
+            return base.findRoot();
+        }
+
+        @Override
+        public ExtendedMode findMode() {
+            return base.findMode();
+        }
+
+        @Override
+        public DockableProperty findProperty(final DockableProperty successor) {
+            final SplitDockPathProperty property = new SplitDockPathProperty();
+            property.setLeafId(leafId);
+            property.setSuccessor(successor);
+            return property;
+        }
+
+        @Override
+        public CLocation aside() {
+            return this;
+        }
     }
 
     /**
