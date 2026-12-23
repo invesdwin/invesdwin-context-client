@@ -531,9 +531,8 @@ public class RestoredPlaceholderTest extends ATest {
 
     /**
      * The placeholder's hover text is the channel for the whole phrase: the visible label is deliberately short, so the
-     * tab tooltip and the hover text of the space itself carry the full reservation - what it is held for and the
-     * internal id a support question needs. Asserted on both surfaces, because the tab tooltip goes through the
-     * framework ({@code ContentPaneView} feeds {@code setTitleToolTip}) and the panel tooltip is set directly.
+     * tab tooltip carries the full reservation - what it is held for and the internal id a support question needs.
+     * Only the pane title carries it: hovering the reserved-space body must not pop the long id over the area.
      */
     @Test
     public void thePlaceholderSaysWhatItReservesOnHover() throws Exception {
@@ -548,23 +547,26 @@ public class RestoredPlaceholderTest extends ATest {
                 .isEqualTo("Order Details");
 
         final String description = placeholder.getDescription();
-        Assertions.assertThat(description).as("the reservation sentence names the short label and the id a"
-                + " support question needs").contains("Order Details").contains(compositeId);
+        Assertions.assertThat(description).as("the tooltip names the short label and the id a support question needs")
+                .contains("Order Details").contains(compositeId);
         Assertions.assertThat(description).as("and it does not fall back to the dead resource-bundle key")
                 .doesNotContain("View.description");
+        Assertions.assertThat(description).as("html structure puts the reserved title, readiness and raw id on"
+                + " separate lines and bounds their width")
+                .startsWith("<html>").contains("<b>Reserved for [Order Details]</b>").contains("<br>")
+                .contains("Placeholder id: <code>").contains("width='480'");
+        Assertions.assertThat(Integer.valueOf(description.split("\\n").length))
+                .as("no raw newline: the framework path calls setToolTipText verbatim, and HTML <br> is what renders"
+                        + " the breaks")
+                .isEqualTo(Integer.valueOf(1));
 
-        final String panelToolTip = placeholder.getComponent().getToolTipText();
-        Assertions.assertThat(panelToolTip).as("the reserved space itself answers the same question").isNotNull();
-        Assertions.assertThat(panelToolTip).as("house tooltip markup wraps the same sentence")
-                .contains("Order Details");
+        Assertions.assertThat(placeholder.getComponent().getToolTipText())
+                .as("the reserved-space body carries no hover text; the tooltip belongs to the pane title only").isNull();
 
         Assertions.assertThat(placeholder.getDockable()).as("the placeholder has a dockable to hang the tooltip on")
                 .isNotNull();
         Assertions.assertThat(((ContentPaneDockable) placeholder.getDockable()).getTitleToolTip())
                 .as("setTitleToolTip really was fed - the value the framework hands to the tab").isEqualTo(description);
-        Assertions.assertThat(Integer.valueOf(description.split("\\n").length))
-                .as("one line: the framework path calls setToolTipText verbatim, and Swing ignores newlines there")
-                .isEqualTo(Integer.valueOf(1));
     }
 
     /**
@@ -666,8 +668,8 @@ public class RestoredPlaceholderTest extends ATest {
                 .isEqualTo("Trade Alerts");
         final String bodyName = PlaceholderView.capForBody(shortName);
         final String body = PlaceholderView.bodyText(bodyName);
-        Assertions.assertThat(body).as("a 28-character body name wraps in its bounded column")
-                .startsWith("<html").contains(bodyName);
+        Assertions.assertThat(body).as("a 28-character body name wraps in its bounded column, centred")
+                .startsWith("<html").contains("align='center'").contains(bodyName);
         final PlaceholderView space = new PlaceholderView(composite);
         Assertions.assertThat(space.getDockableUniqueId()).as("the binding key stays the raw composite id")
                 .isEqualTo(composite);
@@ -733,7 +735,7 @@ public class RestoredPlaceholderTest extends ATest {
         final PlaceholderView tags = new PlaceholderView("id<x>&tag");
         Assertions.assertThat(tags.getId()).as("the binding key is the raw id with angle brackets and ampersand")
                 .isEqualTo("id<x>&tag");
-        Assertions.assertThat(tags.getDescription()).as("the tooltip is html-ified downstream - escape at the source")
+        Assertions.assertThat(tags.getDescription()).as("the tooltip markup escapes its own content at the source")
                 .doesNotContain("<x>").doesNotContain("&tag").contains("&lt;x&gt;").contains("&amp;tag");
     }
 
