@@ -928,7 +928,8 @@ public class PersistentLayoutManager {
             final Element container = doc.createElement(TITLES_ELEMENT_NAME);
             final List<String> ids = new ArrayList<>(viewTitles.keySet());
             Collections.sort(ids);
-            for (final String id : ids) {
+            for (int elementIndex = 0; elementIndex < ids.size(); elementIndex++) {
+                final String id = ids.get(elementIndex);
                 final String title = viewTitles.get(id);
                 if (id == null || title == null || title.isEmpty()) {
                     continue;
