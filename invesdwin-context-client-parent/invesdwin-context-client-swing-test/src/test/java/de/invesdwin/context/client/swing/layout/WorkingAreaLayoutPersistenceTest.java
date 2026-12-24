@@ -204,6 +204,8 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
         final File layoutFile = File.createTempFile("client-swing-save", ".xml");
         try {
             EventDispatchThreadUtil.invokeAndWait(() -> layoutManager().saveLayout(layoutFile));
+            Assertions.assertThat(layoutManager().wasLastSaveLogged())
+                    .as("an explicit one-file write emits its Layout written result log").isTrue();
             Assertions.assertThat(layoutFile.length()).as("written layout size in bytes").isPositive();
             Assertions.assertThat(PersistentLayoutManager.readVersionStamp(layoutFile))
                     .as("the saved file carries this build's layout version")
@@ -1235,6 +1237,104 @@ public class WorkingAreaLayoutPersistenceTest extends ATest {
                     .contains("dock.single.orderDetails").isNotEqualTo(first);
             Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
                     .as("and leaves no staged sibling").isZero();
+        } finally {
+            file.delete();
+        }
+    }
+
+    @Test
+    public void theAutosavePassSkipsAnUnchangedTargetAndPublishesOnlyRealChanges() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final File file = File.createTempFile("client-swing-autosave-skip", ".xml");
+        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
+        try {
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(layoutManager().wasLastSaveLogged())
+                    .as("the staged autosave write suppresses the every-interval Layout written line").isFalse();
+            final String first = Files.readFileToString(file);
+            final long stableStamp = 1_000_000_000_000L;
+            Assertions.assertThat(Boolean.valueOf(file.setLastModified(stableStamp)))
+                    .as("the target can carry a sentinel mtime").isTrue();
+
+            //same screen, same completed staged document: the diff check leaves target bytes and mtime untouched
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(Files.readFileToString(file))
+                    .as("unchanged layout bytes stay identical").isEqualTo(first);
+            Assertions.assertThat(Long.valueOf(file.lastModified()))
+                    .as("unchanged layout is not moved/published - the sentinel mtime survives")
+                    .isEqualTo(Long.valueOf(stableStamp));
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length)
+                    .as("the staged sibling is cleaned even on the skip path").isZero();
+
+            //real arrangement change still publishes and updates the target
+            show("orderDetails", WorkingAreaLocation.East);
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(Files.readFileToString(file))
+                    .as("a changed arrangement publishes")
+                    .contains("dock.single.orderDetails").isNotEqualTo(first);
+            Assertions.assertThat(Long.valueOf(file.lastModified())).as("published target mtime advances")
+                    .isNotEqualTo(Long.valueOf(stableStamp));
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length).isZero();
+        } finally {
+            file.delete();
+        }
+    }
+
+    @Test
+    public void thePublishedLayoutDiffComparesWholeContentInsteadOfLengthAlone() throws Exception {
+        final File published = File.createTempFile("client-swing-diff-published", ".xml");
+        final File staged = File.createTempFile("client-swing-diff-staged", ".xml");
+        try {
+            Files.writeStringToFileIfDifferent(published, "same bytes");
+            Files.writeStringToFileIfDifferent(staged, "same bytes");
+            Assertions.assertThat(PersistentLayoutManager.isPublishedLayoutUnchanged(published, staged))
+                    .as("equal completed documents skip the publish").isTrue();
+
+            Files.writeStringToFileIfDifferent(staged, "same bytez");
+            Assertions.assertThat(PersistentLayoutManager.isPublishedLayoutUnchanged(published, staged))
+                    .as("equal length still differs in content").isFalse();
+
+            Files.writeStringToFileIfDifferent(published, "longer document");
+            Assertions.assertThat(PersistentLayoutManager.isPublishedLayoutUnchanged(published, staged))
+                    .as("a length difference skips the read and counts as changed").isFalse();
+
+            published.delete();
+            Assertions.assertThat(PersistentLayoutManager.isPublishedLayoutUnchanged(published, staged))
+                    .as("a missing target must publish").isFalse();
+        } finally {
+            published.delete();
+            staged.delete();
+        }
+    }
+
+    @Test
+    public void theShutdownSaveSkipsAnUnchangedLayoutAndPublishesAChangedArrangement() throws Exception {
+        startFromAnEmptyStation();
+        show("chart", WorkingAreaLocation.Center);
+        final File file = File.createTempFile("client-swing-teardown-diff", ".xml");
+        Assertions.assertThat(Boolean.valueOf(file.delete())).isTrue();
+        try {
+            layoutManager().runAutosavePass(file);
+            Assertions.assertThat(layoutManager().wasLastSaveLogged())
+                    .as("the staged autosave write suppresses the every-interval Layout written line").isFalse();
+            final String first = Files.readFileToString(file);
+            final long stableStamp = 1_000_000_000_000L;
+            Assertions.assertThat(Boolean.valueOf(file.setLastModified(stableStamp))).isTrue();
+
+            layoutManager().saveLayoutAtShutdown(file);
+            Assertions.assertThat(Files.readFileToString(file))
+                    .as("unchanged teardown save leaves the published file untouched").isEqualTo(first);
+            Assertions.assertThat(Long.valueOf(file.lastModified()))
+                    .as("unchanged teardown did not move the target").isEqualTo(Long.valueOf(stableStamp));
+
+            show("orderDetails", WorkingAreaLocation.East);
+            layoutManager().saveLayoutAtShutdown(file);
+            Assertions.assertThat(Files.readFileToString(file))
+                    .as("changed arrangement is published by teardown")
+                    .contains("dock.single.orderDetails").isNotEqualTo(first);
+            Assertions.assertThat(Long.valueOf(file.lastModified())).isNotEqualTo(Long.valueOf(stableStamp));
+            Assertions.assertThat(PersistentLayoutManager.stagedFilesOf(file).length).isZero();
         } finally {
             file.delete();
         }
