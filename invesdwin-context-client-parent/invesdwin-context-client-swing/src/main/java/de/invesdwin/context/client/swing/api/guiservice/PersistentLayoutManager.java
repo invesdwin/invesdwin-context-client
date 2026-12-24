@@ -6,6 +6,7 @@ import java.awt.KeyboardFocusManager;
 import java.awt.Window;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.Charset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -90,12 +91,13 @@ public class PersistentLayoutManager {
     public static final String STAGING_SUFFIX = ".staging";
 
     /**
-     * How often the arrangement is written without anyone asking. Measured 2026-12-16 with a two-arm child-JVM probe
+     * How often the arrangement is checked without anyone asking. Measured 2026-12-16 with a two-arm child-JVM probe
      * against the house ShutdownHookManager: every hook does start at SIGTERM, and a daemon writer one spawns does
      * finish - but a hook that ENDS the process about a second into the teardown (which is what the live demo's
      * teardown does) kills that writer mid-write, and the file never lands. A save bound to teardown is therefore not
-     * a guarantee, so the guarantee is this pass and the teardown hook stays an extra on top of it. The cost is one
-     * small write per interval; the gain is that a killed session is at most this old.
+     * a guarantee, so the guarantee is this pass and the teardown hook stays an extra on top of it. Each interval
+     * serializes one staged document; the target is rewritten and logged only when its completed bytes differ, so a
+     * quiet session costs no publish churn. The gain is that a killed session is at most this old.
      */
     public static final Duration AUTOSAVE_INTERVAL = new Duration(2, FTimeUnit.MINUTES);
 
@@ -151,6 +153,9 @@ public class PersistentLayoutManager {
     /** The thread of the most recent publish attempt - the fact the cells read to pin the one-writer rule. */
     private volatile String lastWriteThreadName;
 
+    /** Whether the most recent one-file write emitted the "Layout written" log; staged passes suppress it. */
+    private volatile boolean lastSaveLogged;
+
     /**
      * Notified after a layout has been applied to the running session - at startup or from a named apply alike. The
      * library cannot know which views an application is able to open, and an application whose view listeners have
@@ -164,6 +169,10 @@ public class PersistentLayoutManager {
 
     public String getLastWriteThreadName() {
         return lastWriteThreadName;
+    }
+
+    public boolean wasLastSaveLogged() {
+        return lastSaveLogged;
     }
 
     /**
@@ -190,6 +199,15 @@ public class PersistentLayoutManager {
 
 
     public boolean saveLayout(final File layoutFile) {
+        return saveLayout(layoutFile, true);
+    }
+
+    /**
+     * The writer body with the result log gated for internal staged attempts: an unchanged autosave must neither
+     * publish the target nor emit the old every-interval "Layout written" line. Explicit one-file saves keep the log.
+     */
+    private boolean saveLayout(final File layoutFile, final boolean logWritten) {
+        lastSaveLogged = false;
         if (layoutFile == null) {
             LOG.warn("Refusing to save a layout with no target file - a null here means the storage directory could "
                     + "not be resolved, and a relative path would put the arrangement where nothing reads it.");
@@ -220,8 +238,11 @@ public class PersistentLayoutManager {
             }
             writeVersionStamp(layoutFile);
             writeViewTitles(layoutFile, viewTitles);
-            LOG.info("Layout written to [%s], [%s] bytes, version [%s].", layoutFile.getAbsolutePath(),
-                    layoutFile.length(), LAYOUT_VERSION);
+            if (logWritten) {
+                LOG.info("Layout written to [%s], [%s] bytes, version [%s].", layoutFile.getAbsolutePath(),
+                        layoutFile.length(), LAYOUT_VERSION);
+                lastSaveLogged = true;
+            }
             return true;
         } catch (final Exception e) {
             Err.process(e);
@@ -279,11 +300,9 @@ public class PersistentLayoutManager {
         //log is still the only place that can separate "the hook never ran" from "the hook ran and refused", so the
         //attempt is announced up front; the layout file itself is the real witness.
         LOG.info("Layout teardown save requested for [%s].", layoutFile.getAbsolutePath());
-        //Deliberately no "skip if nothing changed" guard: the only cheap detector is the view
-        //census, and a divider drag - the edit a user makes most often - changes nothing in it, so such a
-        //guard would silently drop the very arrangement the teardown save exists to keep. Re-writing a file
-        //that is already correct costs one write, and the placeholder records it re-emits are the file's own slots:
-        //restore puts them back.
+        //The staged serialization is compared byte-for-byte with the published file, so a divider drag (which the
+        //view census would not see) is still captured, while a session with an unchanged arrangement skips the target
+        //move and publish log. The placeholder records the framework re-emits remain the file's own slots.
         if (!EventDispatchThreadUtil.isEventDispatchThread()) {
             //the whole publish, not just the framework call: the staging write, the stamp and the rename belong on the
             //EDT like every other writer's. Measured (a SIGTERM'd Swing JVM): inside a shutdown hook the EDT is still
@@ -385,6 +404,29 @@ public class PersistentLayoutManager {
     }
 
     /**
+     * Whether the completed staged document carries exactly the published file's content, using the same
+     * read-and-compare semantics as {@link Files#writeStringToFileIfDifferent(File, String)} but without writing the
+     * target directly: the atomic staging move stays in charge of the target. A missing/unreadable target counts as
+     * different so the first publish or a repair still lands; equal length alone is never enough.
+     */
+    public static boolean isPublishedLayoutUnchanged(final File layoutFile, final File stagedLayoutFile) {
+        if (layoutFile == null || stagedLayoutFile == null || !layoutFile.isFile()
+                || !stagedLayoutFile.isFile()) {
+            return false;
+        }
+        if (layoutFile.length() != stagedLayoutFile.length()) {
+            return false;
+        }
+        try {
+            return Files.readFileToString(layoutFile, Charset.defaultCharset())
+                    .equals(Files.readFileToString(stagedLayoutFile, Charset.defaultCharset()));
+        } catch (final IOException e) {
+            //unreadable published bytes count as changed, matching the helper's conservative behaviour
+            return false;
+        }
+    }
+
+    /**
      * Write beside the target, publish with the house atomic rename. Reason, measured by the teardown pass rather than
      * assumed: at JVM exit several hooks run CONCURRENTLY and in unspecified order - Spring's own context close, the
      * temp-directory cleaner, every IShutdownHook bean (ShutdownHookManager gives each hook its own Thread and hands it
@@ -414,7 +456,7 @@ public class PersistentLayoutManager {
         try {
             //saveLayout answers now: a write that failed part-way can leave a non-empty staging file behind, and the
             //point of staging is that the published document is whole
-            written = saveLayout(staging);
+            written = saveLayout(staging, false);
             if (!written || !staging.isFile() || staging.length() == 0) {
                 //the write failed part-way; the previous file stands
                 return false;
@@ -427,9 +469,13 @@ public class PersistentLayoutManager {
                         Integer.valueOf(LAYOUT_VERSION));
                 return false;
             }
-            Files.moveAtomic(staging.toPath(), layoutFile.toPath());
-            LOG.info("Layout published for [%s]: [%s], [%s] bytes, version [%s], by thread [%s].", origin,
-                    layoutFile.getAbsolutePath(), layoutFile.length(), LAYOUT_VERSION, lastWriteThreadName);
+            if (!isPublishedLayoutUnchanged(layoutFile, staging)) {
+                //the first publish and every real change land atomically; byte-identical passes leave the target
+                //mtime/content untouched and emit no publish log
+                Files.moveAtomic(staging.toPath(), layoutFile.toPath());
+                LOG.info("Layout published for [%s]: [%s], [%s] bytes, version [%s], by thread [%s].", origin,
+                        layoutFile.getAbsolutePath(), layoutFile.length(), LAYOUT_VERSION, lastWriteThreadName);
+            }
             return true;
         } catch (final Throwable t) {
             //a save attempt that throws must not kill the calling thread quietly - at teardown that was invisible
