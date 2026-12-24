@@ -9,11 +9,10 @@ import java.util.List;
 
 import javax.annotation.concurrent.ThreadSafe;
 
-import de.invesdwin.util.swing.Components;
 import javax.swing.BorderFactory;
+import javax.swing.Icon;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
-import javax.swing.Icon;
 import javax.swing.SwingConstants;
 import javax.swing.UIManager;
 
@@ -57,6 +56,7 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     private static final int BODY_WRAP_PX = 320;
     private static final int GLYPH_PX = 28;
     private static final int TAB_ICON_PX = 16;
+    private static final int TOOLTIP_WRAP_PX = 480;
     private static final float GLYPH_ALPHA = 0.3F;
 
     /** Suffixes that mark a raw id segment as a class name rather than a view title. */
@@ -151,7 +151,10 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         if (name == null || name.length() <= BODY_WRAP_CHARS) {
             return name;
         }
-        return "<html><body width='" + BODY_WRAP_PX + "'>" + escapeHtml(name) + "</body></html>";
+        //the fixed-width html body centres its text explicitly: an unaligned body lays the wrapped name out from the
+        //left edge, while the glyph and caption around it centre on the panel - measured at a 320 px column, the name's
+        //ink centre sat 72.5 px left of the label centre in the live chart placeholder
+        return "<html><body width='" + BODY_WRAP_PX + "'><div align='center'>" + escapeHtml(name) + "</div></body></html>";
     }
 
     private static String escapeHtml(final String name) {
@@ -214,9 +217,8 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
         //colour, which read as a disabled control rather than as a reserved space.
         caption.setForeground(UIManager.getColor("Label.foreground"));
 
-        //hover text on the reserved space itself, not only on its tab: a user who sees an empty box asks what it is
-        //for, and the answer is the same sentence the tab tooltip carries
-        Components.setToolTipText(panel, description(), false);
+        //no hover text on the reserved space body: the tooltip belongs to the pane title, so hovering inside the empty
+        //box does not pop a long technical id over the area the user is trying to read
 
         //the glyph says "this space is kept" before any word is read. Outline, at the house's quiet alpha - not a
         //spinner: there is no TaskInfo behind a placeholder, so a moving graphic would claim progress that does not exist.
@@ -250,11 +252,12 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     /**
-     * The hover text - on the tab AND on the space itself. This is the channel for the whole phrase, because a placeholder
-     * is the only view in this stack whose visible label is deliberately an abbreviation of what will arrive: the chain
-     * is live under the theme this application installs ({@code ContentPaneView} feeds {@code setTitleToolTip} from
-     * this method, and in the vendored framework {@code CombinedStackDockComponent.setTooltipAt} hands it to
-     * {@code BaseTabComponent.setToolTipText}, which sets it on the tab and on its overflow menu).
+     * The tab hover text, and nothing on the reserved-space body: the tooltip belongs to the pane title. This is the
+     * channel for the whole phrase, because a placeholder is the only view in this stack whose visible label is
+     * deliberately an abbreviation of what will arrive: the chain is live under the theme this application installs
+     * ({@code ContentPaneView} feeds {@code setTitleToolTip} from this method, and in the vendored framework
+     * {@code CombinedStackDockComponent.setTooltipAt} hands it to {@code BaseTabComponent.setToolTipText}, which sets
+     * it on the tab and on its overflow menu).
      */
     @Override
     public String getDescription() {
@@ -262,12 +265,13 @@ public class PlaceholderView extends AView<PlaceholderView, JPanel> {
     }
 
     private String description() {
-        //one line, not three: the framework hands this string straight to setToolTipText, and Swing only honours
-        //line breaks inside HTML - measured live, the newlines simply vanished and the sentences ran into each other.
-        //The panel tooltip goes through Components.setToolTipText, which does html-ify, so both surfaces get the
-        //same text without either depending on markup here.
-        return "Reserved for [" + escapeHtml(displayName()) + "] - it opens as soon as that view is ready (placeholder id "
-                + escapeHtml(placeholderId) + ")";
+        //html with explicit line breaks and a bounded body width: the framework hands this string straight to
+        //setToolTipText, and Swing only honours line breaks and wrapping inside HTML - plain newlines vanished live and
+        //the long composite id stretched across the screen. The display name and raw id stay separate lines so the
+        //title can be scanned first and the support id read second.
+        return "<html><body width='" + TOOLTIP_WRAP_PX + "'><b>Reserved for [" + escapeHtml(displayName()) + "]</b><br>"
+                + "It opens as soon as that view is ready.<br>Placeholder id: <code>" + escapeHtml(placeholderId)
+                + "</code></body></html>";
     }
 
     /**

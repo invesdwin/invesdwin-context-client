@@ -309,6 +309,52 @@ public class RegionLayoutOrderIndependenceTest extends ATest {
     }
 
     /**
+     * A second centre chart arriving in a restored session (the coordinator opens additional charts beside the first
+     * one) must tab into the saved centre leaf instead of splitting it: the centre leaf carries no stable region id in
+     * the saved tree, so the raw ask would open the late chart below the existing one.
+     */
+    @Test
+    public void aLateCentreViewInARestoredSessionJoinsItsCentreLeafAsATab() throws Exception {
+        startFromAnEmptyStation();
+        open(List.of(0, 1, 2, 3, 4));
+        final File layoutFile = File.createTempFile("region-layout-late-centre", ".xml");
+        try {
+            EventDispatchThreadUtil.invokeAndWait(() -> {
+                Assertions.assertThat(layoutManager().saveLayout(layoutFile)).as("saved the opened arrangement").isTrue();
+            });
+            startFromAnEmptyStation();
+            EventDispatchThreadUtil.invokeAndWait(() -> {
+                Assertions.assertThat(layoutManager().restoreLayout(layoutFile)).as("restored the saved arrangement")
+                        .isTrue();
+            });
+            Assertions.assertThat(contentPaneView.isProgrammedRegionLayout()).as("the file owns the arrangement")
+                    .isFalse();
+            final List<List<String>> before = DockingTestMeasurements
+                    .leafGroups(contentPaneView.getWorkingArea().getStation());
+            Assertions.assertThat(before).as("restored centre/east/south leaves").hasSize(3)
+                    .contains(List.of("alerts", "positionManager"), List.of("chart"),
+                            List.of("orderDetails", "strategyDetails"));
+
+            final AView<?, ?> lateChart = EventDispatchThreadUtil.invokeAndWait(
+                    (Callable<AView<?, ?>>) () -> contentPane.showView(new IdKeepingTestModelView("lateChart"),
+                            WorkingAreaLocation.Center, false));
+            Assertions.assertThat(lateChart).as("the late centre chart opened").isNotNull();
+            Assertions.assertThat(contentPane.findView("lateChart")).as("still open on the frame").isSameAs(lateChart);
+            Assertions.assertThat(DockingTestMeasurements.sizesOf(lateChart).get("lateChart")).as("late chart measured")
+                    .isNotBlank();
+            final List<List<String>> after = DockingTestMeasurements
+                    .leafGroups(contentPaneView.getWorkingArea().getStation());
+            Assertions.assertThat(after).as("the late centre chart tabs with the saved centre chart").hasSize(3)
+                    .contains(List.of("chart", "lateChart"), List.of("alerts", "positionManager"),
+                            List.of("orderDetails", "strategyDetails"));
+            Assertions.assertThat(contentPaneView.isProgrammedRegionLayout()).as("still the file's arrangement")
+                    .isFalse();
+        } finally {
+            Files.deleteQuietly(layoutFile);
+        }
+    }
+
+    /**
      * Reset Layout with no saved file to delete still hands ownership back to the programmed regions, composed with
      * their fixed RATIO defaults: a user-moved divider is discarded (unlike a re-composition on arrival), the canonical
      * BorderLayout comes back, and a later region arrival keeps composing.

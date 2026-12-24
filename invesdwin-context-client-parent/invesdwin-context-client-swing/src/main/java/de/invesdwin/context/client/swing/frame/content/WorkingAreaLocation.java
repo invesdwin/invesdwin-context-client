@@ -30,7 +30,9 @@ import bibliothek.gui.dock.common.location.CWorkingAreaLocation;
  * side columns, strips outside them, in any arrival order - is composed by
  * {@link WorkingAreaRegionLayout#compose(bibliothek.gui.dock.common.CWorkingArea)}. The side node and leaf ids below
  * are the keys the composer writes for those regions; Center asks the bare working area and the composer gives its leaf
- * no region id. A restored layout keeps its own tree and is not re-composed.
+ * no region id. A restored layout keeps its own tree and is not re-composed: without a stable id the framework would
+ * split the saved centre leaf when a late centre view arrives, so {@link WorkingAreaRegionLayout#centerLocation} finds
+ * that leaf in the current tree and asks it directly.
  * <p>
  * Changing an id or a ratio changes the meaning of a previously written {@code layout.xml}; the version recorded by
  * {@code PersistentLayoutManager} is what detects that and falls back to these regions.
@@ -41,7 +43,9 @@ public enum WorkingAreaLocation implements IReusingWorkingAreaLocation {
     Center {
         @Override
         public CLocation newLocation(final CWorkingAreaLocation base) {
-            return base;
+            //the canonical centre leaf carries no stable id; a restored tree's existing centre leaf is targeted instead,
+            //so a late centre view tabs into it rather than splitting the saved leaf
+            return WorkingAreaRegionLayout.centerLocation(base);
         }
     },
     North {

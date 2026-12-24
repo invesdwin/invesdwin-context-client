@@ -107,7 +107,8 @@ public class ContentPane {
     @EventDispatchThread(InvocationType.INVOKE_AND_WAIT)
     public void reset() {
         final List<AView<?, ?>> viewsCopy = new ArrayList<>(id_visibleView.values());
-        for (final AView<?, ?> view : viewsCopy) {
+        for (int elementIndex = 0; elementIndex < viewsCopy.size(); elementIndex++) {
+            final AView<?, ?> view = viewsCopy.get(elementIndex);
             removeView(view);
         }
     }
@@ -267,7 +268,8 @@ public class ContentPane {
             }
             return a.getDockableUniqueId().compareTo(b.getDockableUniqueId());
         });
-        for (final AView<?, ?> view : views) {
+        for (int elementIndex = 0; elementIndex < views.size(); elementIndex++) {
+            final AView<?, ?> view = views.get(elementIndex);
             final IDockable dockable = view.getDockable();
             if (!(dockable instanceof ContentPaneDockable)) {
                 continue;

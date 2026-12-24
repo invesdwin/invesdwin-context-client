@@ -53,20 +53,19 @@ public class SubmitAllViewsHelper extends UpdateAllViewsHelper {
 
     protected String validate(final List<AView<?, ?>> views) {
         try (ICloseableSet<String> duplicateMessageFilter = PooledSet.getInstance()) {
-            String combinedInvalidMessage = null;
+            StringBuilder combinedInvalidMessage = null;
             for (int i = 0; i < views.size(); i++) {
                 final BindingGroup bindingGroup = views.get(i).getBindingGroup();
                 final String invalidMessage = bindingGroup.validate();
                 if (Strings.isNotBlank(invalidMessage) && duplicateMessageFilter.add(invalidMessage)) {
                     if (combinedInvalidMessage != null) {
-                        combinedInvalidMessage += "\n";
-                        combinedInvalidMessage += invalidMessage;
+                        combinedInvalidMessage.append('\n').append(invalidMessage);
                     } else {
-                        combinedInvalidMessage = invalidMessage;
+                        combinedInvalidMessage = new StringBuilder(invalidMessage);
                     }
                 }
             }
-            return combinedInvalidMessage;
+            return combinedInvalidMessage == null ? null : combinedInvalidMessage.toString();
         }
     }
 
